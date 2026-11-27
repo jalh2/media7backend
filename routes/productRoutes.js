@@ -1,0 +1,12 @@
+const router = require('express').Router();
+const controller = require('../controllers/productController');
+const { protect, access, admin } = require('../middleware/authMiddleware');
+const { upload } = require('../middleware/upload');
+router.use(protect);
+router.get('/', access('inventory', 'cashier'), controller.getProducts);
+router.post('/', admin, upload.single('image'), controller.createProduct);
+router.post('/:id/stock', admin, controller.changeStock);
+router.get('/:id/image', access('inventory', 'cashier'), controller.getImage);
+router.get('/:id', access('inventory', 'cashier'), controller.getProductById);
+router.patch('/:id', admin, upload.single('image'), controller.updateProduct);
+module.exports = router;

@@ -1,0 +1,14 @@
+const router = require('express').Router();
+const controller = require('../controllers/userController');
+const { protect, admin } = require('../middleware/authMiddleware');
+router.get('/login/stores', require('../middleware/loginDirectoryLimit'), controller.loginStores);
+router.get('/login/users', require('../middleware/loginDirectoryLimit'), controller.loginUsers);
+router.post('/login', require('../middleware/rateLimit'), controller.loginUser);
+router.use(protect);
+router.get('/me', controller.me);
+router.post('/logout', controller.logout);
+router.use(admin);
+router.get('/', controller.getUsers);
+router.post('/', controller.createUser);
+router.patch('/:id', controller.updateUser);
+module.exports = router;

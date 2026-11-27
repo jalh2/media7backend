@@ -1,0 +1,10 @@
+const router = require('express').Router();
+const controller = require('../controllers/settingsController');
+const { protect, admin } = require('../middleware/authMiddleware');
+const { upload } = require('../middleware/upload');
+router.use(protect);
+router.get('/', controller.getSettings);
+router.get('/logo', controller.getLogo);
+router.patch('/categories', admin, controller.addCategories);
+router.patch('/', admin, upload.single('logo'), controller.updateSettings);
+module.exports = router;
