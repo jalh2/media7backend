@@ -3,8 +3,7 @@ const cors = require('cors');
 const mongoose = require('mongoose');
 const app = express();
 app.disable('x-powered-by');
-const origins = (process.env.CORS_ORIGINS || 'http://localhost:5173,http://localhost:3000').split(',').map(value => value.trim());
-app.use(cors({ origin: (origin, callback) => callback(null, !origin || origins.includes(origin)) }));
+app.use(cors({ origin: true, methods: 'GET,HEAD,PUT,PATCH,POST,DELETE,OPTIONS', exposedHeaders: '*', maxAge: 86400 }));
 app.use(express.json({ limit: '4mb' }));
 app.use((req, res, next) => {
   res.set('X-Content-Type-Options', 'nosniff');
