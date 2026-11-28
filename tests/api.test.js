@@ -37,6 +37,13 @@ before(async () => {
 }, { timeout: 1200000 });
 after(async () => { if (server) await new Promise(resolve => server.close(resolve)); await mongoose.disconnect(); if (replica) await replica.stop(); });
 
+test('inventory import endpoints require admin access', async () => {
+  for (const path of ['/products/import', '/products/import/preview']) {
+    assert.equal((await request(path, { method: 'POST', token: null, body: {} })).status, 401);
+    assert.equal((await request(path, { method: 'POST', token: cashierToken, body: {} })).status, 403);
+  }
+});
+
 test('five-character passwords work for admins and cashiers while length bounds and hashing remain enforced', async () => {
   const password = `0${require('node:crypto').randomBytes(2).toString('hex')}`;
   const account = await User.create({ username: 'short-password-admin', password, role: 'admin', active: false });

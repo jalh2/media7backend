@@ -7,6 +7,7 @@
     "start": "node server.js",
     "dev": "nodemon server.js",
     "create-admin": "node create_user.js",
+    "reset-database": "node reset_database.js",
     "generate-jwt-secret": "node utils/generateJwtSecret.js",
     "test": "node --test"
   },
@@ -21,7 +22,8 @@
     "express-async-handler": "^1.2.0",
     "jsonwebtoken": "^9.0.2",
     "mongoose": "^8.24.8",
-    "multer": "^2.5.0"
+    "multer": "^2.5.0",
+    "read-excel-file": "9.3.20"
   },
   "devDependencies": {
     "mongodb-memory-server": "10.1.4",

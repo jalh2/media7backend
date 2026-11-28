@@ -5,6 +5,8 @@ const { upload } = require('../middleware/upload');
 router.use(protect);
 router.get('/', access('inventory', 'cashier'), controller.getProducts);
 router.post('/', admin, upload.single('image'), controller.createProduct);
+router.post('/import/preview', admin, require('../controllers/inventoryImportController').preview);
+router.post('/import', admin, require('../controllers/inventoryImportController').commit);
 router.post('/:id/stock', admin, controller.changeStock);
 router.get('/:id/image', access('inventory', 'cashier'), controller.getImage);
 router.get('/:id', access('inventory', 'cashier'), controller.getProductById);
