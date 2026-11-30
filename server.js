@@ -7,7 +7,7 @@ const start = async () => {
   const hello = await mongoose.connection.db.admin().command({ hello: 1 });
   if (!hello.setName && hello.msg !== 'isdbgrid') throw new Error('MongoDB must be a replica set or sharded cluster for atomic inventory operations');
   await Promise.all(Object.values(mongoose.models).map(model => model.init()));
-  const server = app.listen(process.env.PORT || 5000, () => console.log(`Media 7 API listening on port ${process.env.PORT || 5000}`));
+  const server = app.listen(process.env.PORT || 5000, () => console.log(`Media 7 Plus Liberia API listening on port ${process.env.PORT || 5000}`));
   const shutdown = () => {
     server.close(async () => { await mongoose.disconnect(); process.exit(0); });
     setTimeout(() => process.exit(1), 10000).unref();

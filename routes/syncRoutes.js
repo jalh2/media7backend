@@ -36,6 +36,13 @@ router.post('/device/register', protect, async (req, res) => {
   await Device.create({ _id: id, secretHash: crypto.createHash('sha256').update(secret).digest('hex') });
   res.json({ credential: `${id}.${secret}` });
 });
+router.post('/device/revoke', protect, async (req, res) => {
+  if (req.user.role !== 'admin') fail(403, 'An administrator must revoke device enrollment');
+  const device = req.body.device;
+  if (typeof device !== 'string' || !/^[a-f\d-]{36}$/i.test(device)) fail(400, 'Invalid device');
+  const result = await Device.updateOne({ _id: device }, { $set: { active: false, actors: {} } });
+  res.json({ revoked: result.modifiedCount > 0 });
+});
 router.use(async (req, res, next) => {
   if (!req.path.startsWith('/device/')) return next();
   req.url = req.url.slice('/device'.length);
@@ -177,7 +184,7 @@ router.post('/operations', async (req, res) => {
         const allowedFields = { product: ['itemID', 'productName', 'category', 'sellingPriceUSD', 'unitCost', 'restockLevel', 'barcode', 'active', 'image'], shop: ['name', 'type', 'allowDiscounts', 'active'], user: ['username', 'shops', 'accessibleModules', 'active'], settings: ['companyName', 'displayCurrency', 'usdToLRD', 'logo'] }[route[2]];
         const fields = allowedFields.filter(field => body[field] !== undefined);
         if (body.password !== undefined) fields.push('updatedAt');
-        const currentData = current ? plain(current) : route[5] === Settings ? { companyName: 'Media 7', displayCurrency: 'USD', usdToLRD: null, categories: [], logo: null } : {};
+        const currentData = current ? plain(current) : route[5] === Settings ? { companyName: 'Media 7 Plus Liberia', displayCurrency: 'USD', usdToLRD: null, categories: [], logo: null } : {};
         for (const field of fields) {
           const actual = currentData[field] ?? null;
           const matches = ['image', 'logo'].includes(field) && input.before[field]?.sha256 ? crypto.createHash('sha256').update(actual || '').digest('hex') === input.before[field].sha256 : canonical(input.before[field]) === canonical(actual);

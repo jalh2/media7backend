@@ -8,7 +8,7 @@ const Credit = require('../models/Credit');
 const User = require('../models/User');
 const Shop = require('../models/Shop');
 const { scope } = require('../utils/operations');
-const { list } = require('../utils/validation');
+const { list, dateRange } = require('../utils/validation');
 const getMovements = async (req, res) => {
   const filter = scope(req, req.query.store, false);
   const visible = filter.store ? { $or: [{ store: filter.store }, { destinationStore: filter.store }] } : {};
@@ -50,13 +50,14 @@ const getAudit = async (req, res) => {
 const getSummary = async (req, res) => {
   const scoped = scope(req, req.query.store, false);
   const filter = scoped.store ? { store: typeof scoped.store === 'string' ? new mongoose.Types.ObjectId(scoped.store) : scoped.store } : {};
+  const activity = { ...filter, ...dateRange(req.query) };
   const aggregate = (Model, group, match = filter) => Model.aggregate([{ $match: match }, { $group: { _id: null, ...group } }]);
   const [inventory, transactions, expenses, credits] = await Promise.all([
-    aggregate(Product, { products: { $sum: 1 }, quantity: { $sum: '$quantityInStock' }, valueUSD: { $sum: { $multiply: ['$quantityInStock', '$sellingPriceUSD'] } }, lowStock: { $sum: { $cond: [{ $lte: ['$quantityInStock', '$restockLevel'] }, 1, 0] } } }, { ...filter, active: true }),
-    Transaction.aggregate([{ $match: filter }, { $group: { _id: '$type', count: { $sum: 1 }, totalUSD: { $sum: '$totalUSD' } } }]),
-    aggregate(Expense, { totalUSD: { $sum: '$amountUSD' } }),
+    aggregate(Product, { products: { $sum: 1 }, quantity: { $sum: '$quantityInStock' }, valueUSD: { $sum: { $multiply: ['$quantityInStock', '$sellingPriceUSD'] } }, costValueUSD: { $sum: { $multiply: ['$quantityInStock', { $ifNull: ['$unitCost', 0] }] } }, lowStock: { $sum: { $cond: [{ $lte: ['$quantityInStock', '$restockLevel'] }, 1, 0] } } }, { ...filter, active: true }),
+    Transaction.aggregate([{ $match: activity }, { $group: { _id: '$type', count: { $sum: 1 }, totalUSD: { $sum: '$totalUSD' } } }]),
+    aggregate(Expense, { totalUSD: { $sum: '$amountUSD' } }, activity),
     aggregate(Credit, { outstandingUSD: { $sum: '$balanceUSD' } })
   ]);
-  res.json({ inventory: inventory[0] || {}, transactions, expenses: expenses[0] || {}, credits: credits[0] || {} });
+  res.json({ inventory: inventory[0] || { products: 0, quantity: 0, valueUSD: 0, costValueUSD: 0, lowStock: 0 }, transactions, expenses: expenses[0] || {}, credits: credits[0] || {} });
 };
 module.exports = { getMovements, getAudit, getSummary };

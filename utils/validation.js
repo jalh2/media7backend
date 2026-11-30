@@ -28,11 +28,21 @@ const page = query => {
   const filter = query.cursor ? { _id: { $lt: new mongoose.Types.ObjectId(id(query.cursor, 'cursor')) } } : {};
   return { limit, filter };
 };
+const dateRange = query => {
+  const bounds = {};
+  for (const [key, operator] of [['from', '$gte'], ['to', '$lt']]) {
+    if (query[key] === undefined) continue;
+    if (typeof query[key] !== 'string' || !/^\d{4}-\d{2}-\d{2}T/.test(query[key]) || !Number.isFinite(Date.parse(query[key]))) fail(400, 'Invalid date range');
+    bounds[operator] = new Date(query[key]);
+  }
+  if (bounds.$gte && bounds.$lt && bounds.$gte >= bounds.$lt) fail(400, 'Invalid date range');
+  return Object.keys(bounds).length ? { $expr: { $and: Object.entries(bounds).map(([operator, date]) => ({ [operator]: [{ $ifNull: ['$offlineCreatedAt', '$createdAt'] }, date] })) } } : {};
+};
 const list = async (Model, filter, query, select = '') => {
   const { limit, filter: cursor } = page(query);
-  const items = await Model.find({ $and: [filter, cursor] }).sort({ _id: -1 }).limit(limit + 1).select(select).lean();
+  const items = await Model.find({ $and: [filter, cursor, dateRange(query)] }).sort({ _id: -1 }).limit(limit + 1).select(select).lean();
   const hasMore = items.length > limit;
   if (hasMore) items.pop();
   return { items, pagination: { limit, hasMore, nextCursor: hasMore ? String(items.at(-1)._id) : null } };
 };
-module.exports = { fail, text, optionalText, number, id, money, pick, escapeRegex, page, list };
+module.exports = { fail, text, optionalText, number, id, money, pick, escapeRegex, page, list, dateRange };

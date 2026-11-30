@@ -1,7 +1,7 @@
 {
   "name": "media7-backend",
   "version": "1.0.0",
-  "description": "Media 7 multi-shop inventory and point of sale API",
+  "description": "Media 7 Plus Liberia multi-shop inventory and point of sale API",
   "main": "server.js",
   "scripts": {
     "start": "node server.js",

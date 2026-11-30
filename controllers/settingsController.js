@@ -2,7 +2,7 @@ const Settings = require('../models/Settings');
 const { atomic, audit } = require('../utils/operations');
 const { pick, text, number, fail } = require('../utils/validation');
 const { image } = require('../middleware/upload');
-const getSettings = async (req, res) => res.json(await Settings.findById('company') || { companyName: 'Media 7', displayCurrency: 'USD', usdToLRD: null, categories: [] });
+const getSettings = async (req, res) => res.json(await Settings.findById('company') || { companyName: 'Media 7 Plus Liberia', displayCurrency: 'USD', usdToLRD: null, categories: [] });
 const getLogo = async (req, res) => res.json({ logo: (await Settings.findById('company').select('+logo'))?.logo || null });
 const updateSettings = async (req, res) => {
   const data = pick(req.body, ['companyName', 'displayCurrency', 'usdToLRD']);
