@@ -9,11 +9,11 @@ const Shop = require('../models/Shop');
 const Product = require('../models/Product');
 const StockMovement = require('../models/StockMovement');
 test('spreadsheet mapping ignores numbering, amounts and total rows and rejects invalid quantities', () => {
-  const rows = [['RANG', 'MODELS', 'QTY', 'U PRICE', 'AMOUNTS'], [1, 'Light', 5, 207.7, 999], [null, null, 'TOTAL', null, 999]];
-  assert.deepEqual(parseRows(rows), [{ productName: 'Light', quantityInStock: 5, unitCost: 207.7, sellingPriceUSD: 0 }]);
+  const rows = [['RANG', 'MODELS', 'QTY', 'U PRICE', '**SELLING PRICE', 'AMOUNTS'], [1, 'Light', 5, 207.7, 300, 999], [null, null, 'TOTAL', null, null, 999]];
+  assert.deepEqual(parseRows(rows), [{ productName: 'Light', quantityInStock: 5, unitCost: 207.7, sellingPriceUSD: 300 }]);
   rows[1][2] = 1.5;
   assert.throws(() => parseRows(rows), /QTY/);
-  assert.throws(() => parseRows([['Wrong']]), /headers/);
+  assert.throws(() => parseRows([['Wrong']]), /MODELS/);
 });
 test('imports replay without duplicate stock; maintenance reset preserves admins and revokes sessions', async () => {
   const replica = await MongoMemoryReplSet.create({ replSet: { count: 1 }, binary: { version: '7.0.14' } });
@@ -31,15 +31,23 @@ test('imports replay without duplicate stock; maintenance reset preserves admins
     assert.equal(await Product.countDocuments(), 1);
     assert.equal(await StockMovement.countDocuments(), 1);
     assert.equal((await Product.findOne()).sellingPriceUSD, 0);
+    const update = { user: admin, originalUrl: '/api/products/import', get: () => 'update-key', body: { store: String(shop._id), items: [{ productName: 'light ', quantityInStock: 9, sellingPriceUSD: 250 }, { productName: 'Fan', quantityInStock: 2 }], fields: ['quantityInStock', 'sellingPriceUSD'] } };
+    await commit(update, res);
+    const updated = await Product.findOne({ nameKey: 'light' });
+    assert.equal(updated.quantityInStock, 9);
+    assert.equal(updated.sellingPriceUSD, 250);
+    assert.equal(updated.unitCost, 207.7);
+    assert.equal(await Product.countDocuments(), 2);
+    assert.equal((await Product.findOne({ nameKey: 'fan' })).quantityInStock, 2);
     req.body.items[0].quantityInStock = 6;
     await assert.rejects(commit(req, res), /different request/);
     await assert.rejects(resetDatabase('admin', 'password', 'wrong'), /Confirmation/);
-    await assert.rejects(resetDatabase('cashier', 'password', 'WIPE ALL DATA EXCEPT ADMINS'), /credentials/);
-    assert.equal(await Product.countDocuments(), 1);
-    await resetDatabase('admin', 'password', 'WIPE ALL DATA EXCEPT ADMINS');
-    assert.equal(await User.countDocuments(), 2);
+    await assert.rejects(resetDatabase('cashier', 'password', 'WIPE INVENTORY AND RECORDS'), /credentials/);
+    assert.equal(await Product.countDocuments(), 2);
+    await resetDatabase('admin', 'password', 'WIPE INVENTORY AND RECORDS');
+    assert.equal(await User.countDocuments(), 3);
     assert.equal(await Product.countDocuments(), 0);
-    assert.equal(await Shop.countDocuments(), 0);
+    assert.equal(await Shop.countDocuments(), 1);
     assert.equal((await User.findById(admin._id).select('+tokenVersion')).tokenVersion, 1);
   } finally { await mongoose.disconnect(); await replica.stop(); }
 });

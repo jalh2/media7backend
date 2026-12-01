@@ -4,18 +4,28 @@ const StockMovement = require('../models/StockMovement');
 const InventoryImport = require('../models/InventoryImport');
 const { scope, activeShop, once, audit } = require('../utils/operations');
 const { fail, text, number, money } = require('../utils/validation');
+const UPDATABLE = ['quantityInStock', 'unitCost', 'sellingPriceUSD'];
+const HEADER_COLUMNS = { MODELS: 'productName', QTY: 'quantityInStock', 'U PRICE': 'unitCost', 'SELLING PRICE': 'sellingPriceUSD' };
 const parseRows = rows => {
-  const header = rows[0]?.map(value => String(value ?? '').trim().toUpperCase().replace(/\s+/g, ' ')) || [];
-  const columns = ['MODELS', 'QTY', 'U PRICE'].map(name => header.indexOf(name));
-  if (columns.some(index => index < 0)) fail(400, 'Expected MODELS, QTY and U PRICE headers in the first row');
+  const header = rows[0]?.map(value => String(value ?? '').toUpperCase().replace(/[^A-Z0-9 ]/g, '').replace(/\s+/g, ' ').trim()) || [];
+  const columns = {};
+  for (const [name, field] of Object.entries(HEADER_COLUMNS)) {
+    const index = header.indexOf(name);
+    if (index >= 0) columns[field] = index;
+  }
+  if (columns.productName === undefined) fail(400, 'Expected a MODELS header in the first row');
   const products = [];
   for (let index = 1; index < rows.length; index++) {
     const row = rows[index];
-    const [name, qty, cost] = columns.map(column => row[column]);
-    if ([name, qty, cost].every(value => value == null || value === '')) continue;
-    if (!name && String(qty).trim().toUpperCase() === 'TOTAL') continue;
-    if (String(name).trim().toUpperCase() === 'TOTAL' && (qty == null || qty === '')) continue;
-    products.push({ productName: text(name, `MODELS at row ${index + 1}`), quantityInStock: number(qty, `QTY at row ${index + 1}`, 0, true), unitCost: money(number(cost, `U PRICE at row ${index + 1}`)), sellingPriceUSD: 0 });
+    const name = row[columns.productName];
+    if (Object.values(columns).every(column => row[column] == null || row[column] === '')) continue;
+    const label = String(name ?? '').trim().toUpperCase();
+    if (!label || label === 'TOTAL') continue;
+    const item = { productName: text(name, `MODELS at row ${index + 1}`) };
+    if (columns.quantityInStock !== undefined && row[columns.quantityInStock] != null && row[columns.quantityInStock] !== '') item.quantityInStock = number(row[columns.quantityInStock], `QTY at row ${index + 1}`, 0, true);
+    if (columns.unitCost !== undefined && row[columns.unitCost] != null && row[columns.unitCost] !== '') item.unitCost = money(number(row[columns.unitCost], `U PRICE at row ${index + 1}`));
+    if (columns.sellingPriceUSD !== undefined && row[columns.sellingPriceUSD] != null && row[columns.sellingPriceUSD] !== '') item.sellingPriceUSD = money(number(row[columns.sellingPriceUSD], `SELLING PRICE at row ${index + 1}`));
+    products.push(item);
   }
   if (!products.length || products.length > 500) fail(400, 'Import must contain between 1 and 500 products');
   return products;
@@ -37,30 +47,69 @@ const validateArchive = buffer => {
     offset += 46 + buffer.readUInt16LE(offset + 28) + buffer.readUInt16LE(offset + 30) + buffer.readUInt16LE(offset + 32);
   }
 };
-const preview = async (req, res) => {
-  scope(req, req.body.store);
-  const encoded = req.body.file;
+const readWorkbook = body => {
+  const encoded = body.file;
   if (typeof encoded !== 'string' || encoded.length > 1400000 || !/^[A-Za-z0-9+/]+={0,2}$/.test(encoded)) fail(400, 'Choose an XLSX file up to 1 MB');
   const buffer = Buffer.from(encoded, 'base64');
   validateArchive(buffer);
+  return buffer;
+};
+const preview = async (req, res) => {
+  const store = scope(req, req.body.store).store;
   let rows;
-  try { rows = (await readExcel(buffer))[0]?.data || []; }
+  try { rows = (await readExcel(readWorkbook(req.body)))[0]?.data || []; }
   catch { fail(400, 'Unable to read XLSX workbook'); }
-  res.json({ items: parseRows(rows) });
+  const items = parseRows(rows);
+  const existing = await Product.find({ store, nameKey: { $in: items.map(item => item.productName.toLowerCase()) } }).select('nameKey').lean();
+  const matched = new Set(existing.map(product => product.nameKey));
+  res.json({ items: items.map(item => ({ ...item, existing: matched.has(item.productName.toLowerCase()) })) });
+};
+const item = (entry, index) => {
+  const parsed = { productName: text(entry?.productName, `productName at row ${index + 1}`) };
+  if (entry?.quantityInStock !== undefined) parsed.quantityInStock = number(entry.quantityInStock, `quantityInStock at row ${index + 1}`, 0, true);
+  if (entry?.unitCost !== undefined) parsed.unitCost = money(number(entry.unitCost, `unitCost at row ${index + 1}`));
+  if (entry?.sellingPriceUSD !== undefined) parsed.sellingPriceUSD = money(number(entry.sellingPriceUSD, `sellingPriceUSD at row ${index + 1}`));
+  return parsed;
 };
 const commit = async (req, res) => {
   const store = scope(req, req.body.store).store;
   if (!Array.isArray(req.body.items) || !req.body.items.length || req.body.items.length > 500) fail(400, 'Import must contain between 1 and 500 products');
-  const items = req.body.items.map(item => ({ productName: text(item?.productName, 'productName'), quantityInStock: number(item.quantityInStock, 'quantityInStock', 0, true), unitCost: money(number(item.unitCost, 'unitCost')), sellingPriceUSD: 0 }));
+  const items = req.body.items.map(item);
+  const fields = req.body.fields === undefined ? UPDATABLE : req.body.fields;
+  if (!Array.isArray(fields) || fields.some(field => !UPDATABLE.includes(field))) fail(400, `fields must be a subset of ${UPDATABLE.join(', ')}`);
   const result = await once(InventoryImport, req, async (session, key) => {
     await activeShop(store, session);
-    for (const item of items) {
-      const product = new Product({ ...item, nameKey: item.productName.toLowerCase(), store });
+    let created = 0;
+    let updated = 0;
+    for (const entry of items) {
+      const product = await Product.findOne({ store, nameKey: entry.productName.toLowerCase() }).session(session);
+      if (!product) {
+        const createdProduct = new Product({ productName: entry.productName, nameKey: entry.productName.toLowerCase(), quantityInStock: entry.quantityInStock ?? 0, unitCost: entry.unitCost ?? 0, sellingPriceUSD: entry.sellingPriceUSD ?? 0, store });
+        await createdProduct.save({ session });
+        await StockMovement.create([{ type: 'opening', product: createdProduct._id, store, quantity: createdProduct.quantityInStock, before: 0, after: createdProduct.quantityInStock, actor: req.user._id, reason: 'Excel inventory import' }], { session });
+        created++;
+        continue;
+      }
+      const before = {};
+      for (const field of fields) {
+        if (entry[field] === undefined || field === 'quantityInStock') continue;
+        before[field] = product[field];
+        product[field] = entry[field];
+      }
+      if (fields.includes('quantityInStock') && entry.quantityInStock !== undefined && entry.quantityInStock !== product.quantityInStock) {
+        const previous = product.quantityInStock;
+        const delta = entry.quantityInStock - previous;
+        product.quantityInStock = entry.quantityInStock;
+        await StockMovement.create([{ type: delta > 0 ? 'restock' : 'adjustment', product: product._id, store, quantity: delta, before: previous, after: entry.quantityInStock, actor: req.user._id, reason: 'Excel inventory import' }], { session });
+        before.quantityInStock = previous;
+      }
+      if (!Object.keys(before).length) continue;
       await product.save({ session });
-      await StockMovement.create([{ type: 'opening', product: product._id, store, quantity: item.quantityInStock, before: 0, after: item.quantityInStock, actor: req.user._id, reason: 'Excel inventory import' }], { session });
+      await audit(req, session, 'product.update', 'Product', product, { before, after: Object.fromEntries(Object.keys(before).map(field => [field, product[field]])), source: 'Excel inventory import' });
+      updated++;
     }
-    const [record] = await InventoryImport.create([{ ...key, store, count: items.length }], { session });
-    await audit(req, session, 'inventory.import', 'InventoryImport', record, { count: items.length });
+    const [record] = await InventoryImport.create([{ ...key, store, count: items.length, created, updated }], { session });
+    await audit(req, session, 'inventory.import', 'InventoryImport', record, { count: items.length, created, updated });
     return record;
   });
   res.status(201).json(result);
