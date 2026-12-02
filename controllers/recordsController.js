@@ -6,8 +6,8 @@ const Product = require('../models/Product');
 const Expense = require('../models/Expense');
 const User = require('../models/User');
 const Shop = require('../models/Shop');
-const { scope } = require('../utils/operations');
-const { list, dateRange } = require('../utils/validation');
+const { scope, atomic } = require('../utils/operations');
+const { list, dateRange, money } = require('../utils/validation');
 const getMovements = async (req, res) => {
   const filter = scope(req, req.query.store, false);
   const visible = filter.store ? { $or: [{ store: filter.store }, { destinationStore: filter.store }] } : {};
@@ -58,4 +58,37 @@ const getSummary = async (req, res) => {
   ]);
   res.json({ inventory: inventory[0] || { products: 0, quantity: 0, valueUSD: 0, costValueUSD: 0, lowStock: 0 }, transactions, expenses: expenses[0] || {} });
 };
-module.exports = { getMovements, getAudit, getSummary };
+const recalculateProfit = async (req, res) => {
+  const scoped = scope(req, req.body.store, false);
+  const filter = { type: { $in: ['sale', 'return'] }, ...(scoped.store ? { store: scoped.store } : {}) };
+  const result = await atomic(async session => {
+    const costs = new Map();
+    const lineCost = async line => {
+      if (line.external || !line.product) return line.unitCostUSD || 0;
+      if (line.unitCostUSD) return line.unitCostUSD;
+      const key = String(line.product);
+      if (!costs.has(key)) costs.set(key, (await Product.findById(line.product).session(session).select('unitCost'))?.unitCost || 0);
+      return costs.get(key);
+    };
+    let scanned = 0;
+    let updated = 0;
+    for await (const transaction of Transaction.find(filter).session(session).cursor()) {
+      scanned += 1;
+      let changed = false;
+      for (const line of transaction.productsSold) {
+        const cost = await lineCost(line);
+        if (!line.external && line.product && !line.unitCostUSD && cost) { line.unitCostUSD = cost; changed = true; }
+      }
+      const margin = line => money((line.netLineUSD ?? money((line.priceAtSaleUSD || 0) * line.quantity)) - money((line.unitCostUSD || 0) * line.quantity));
+      const profitUSD = transaction.type === 'sale'
+        ? money((transaction.deliveryFeeUSD || 0) + transaction.productsSold.reduce((sum, line) => sum + margin(line), 0))
+        : -money(transaction.totalUSD - transaction.productsSold.reduce((sum, line) => sum + money((line.unitCostUSD || 0) * line.quantity), 0));
+      if (profitUSD !== transaction.profitUSD) { transaction.profitUSD = profitUSD; changed = true; }
+      if (changed) { await transaction.save({ session }); updated += 1; }
+    }
+    await AuditLog.create([{ actor: req.user._id, action: 'records.recalculateProfit', entity: 'Transaction', entityId: 'profit-recalculation', store: scoped.store || undefined, details: { scanned, updated } }], { session });
+    return { scanned, updated };
+  });
+  res.json(result);
+};
+module.exports = { getMovements, getAudit, getSummary, recalculateProfit };

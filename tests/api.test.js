@@ -239,6 +239,21 @@ test('profit is tracked on sales and reduced by returns', async () => {
   assert.ok(saleRow.profitUSD > 0);
   assert.ok(returnRow.profitUSD < 0);
 });
+test('admin can recalculate profit on transactions recorded without line costs', async () => {
+  const costless = ok(await request('/products', { method: 'POST', body: { itemID: 'RECALC-1', productName: 'Recalc Item', category: 'Test', sellingPriceUSD: 10, unitCost: 0, quantityInStock: 5, store: shop._id } }), 201);
+  const stale = ok(await request('/transactions', { method: 'POST', body: sale({ items: [{ product: costless._id, quantity: 2 }], amountReceivedUSD: 20 }) }), 201);
+  assert.equal(stale.profitUSD, 20);
+  ok(await request(`/products/${costless._id}`, { method: 'PATCH', body: { unitCost: 6 } }));
+  const staleReturn = ok(await request('/returns', { method: 'POST', body: { originalTransaction: stale._id, items: [{ product: costless._id, quantity: 1 }], reason: 'Recalc check' } }), 201);
+  assert.equal(staleReturn.profitUSD, -10);
+  const result = ok(await request('/records/recalculate-profit', { method: 'POST', body: { store: shop._id } }));
+  assert.ok(result.updated >= 2);
+  const fixedSale = ok(await request(`/transactions/${stale._id}`));
+  assert.equal(fixedSale.profitUSD, 8);
+  const fixedReturn = ok(await request(`/transactions/${staleReturn._id}`));
+  assert.equal(fixedReturn.profitUSD, -4);
+  assert.equal((await request('/records/recalculate-profit', { method: 'POST', token: cashierToken, body: { store: shop._id } })).status, 403);
+});
 test('invalid carts and insufficient tenders roll back stock and transactions', async () => {
   const before = (await Product.findById(product._id)).quantityInStock;
   const count = await Transaction.countDocuments();
