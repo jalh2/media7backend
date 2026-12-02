@@ -7,7 +7,6 @@ const app = require('../app');
 const User = require('../models/User');
 const Product = require('../models/Product');
 const Transaction = require('../models/Transaction');
-const Credit = require('../models/Credit');
 const StockMovement = require('../models/StockMovement');
 let replica, server, base, adminToken, cashierToken, shop, otherShop, warehouse, product, cashierId;
 let sequence = 0;
@@ -107,7 +106,7 @@ test('store-aware login rejects wrong assignments without changing password auth
   assert.ok(ok(await request('/users/login', { method: 'POST', token: null, body: { ...body, store: shop._id } })).token);
 });
 test('all business endpoints require authentication', async () => {
-  for (const path of ['/products', '/shops', '/credits', '/expenses', '/returns', '/records/summary', '/settings']) assert.equal((await request(path, { token: null })).status, 401);
+  for (const path of ['/products', '/shops', '/expenses', '/returns', '/records/summary', '/settings']) assert.equal((await request(path, { token: null })).status, 401);
 });
 test('cashier permissions are enforced server-side', async () => {
   assert.equal((await request('/shops', { method: 'POST', token: cashierToken, body: { name: 'Forbidden' } })).status, 403);
@@ -129,7 +128,7 @@ test('multi-store cashiers can switch only among assigned active shops', async (
     ok(await request(`/products?store=${assigned._id}`, { token }));
     ok(await request(`/records/summary?store=${assigned._id}`, { token }));
   }
-  for (const path of ['/products', '/transactions', '/expenses', '/credits', '/returns', '/transfers', '/records/movements', '/records/summary']) {
+  for (const path of ['/products', '/transactions', '/expenses', '/returns', '/transfers', '/records/movements', '/records/summary']) {
     assert.equal((await request(`${path}?store=${warehouse._id}`, { token })).status, 403, path);
   }
   assert.equal((await request('/transactions', { method: 'POST', token, body: sale({ store: warehouse._id }) })).status, 403);
@@ -209,15 +208,36 @@ test('partial returns honor discounted price and prevent over-return', async () 
   assert.equal((await request('/returns', { method: 'POST', body: { originalTransaction: receipt._id, items: [{ product: product._id, quantity: 1 }], reason: 'Again' } })).status, 409);
   assert.ok(ok(await request('/returns')).items.every(item => item.type === 'return'));
 });
-test('credit sales, partial payments and returns keep debt consistent', async () => {
-  const receipt = ok(await request('/transactions', { method: 'POST', body: sale({ currency: 'CREDIT', customerName: 'Customer', items: [{ product: product._id, quantity: 2 }] }) }), 201);
-  assert.equal((await Credit.findById(receipt.credit)).balanceUSD, 20);
-  ok(await request(`/credits/${receipt.credit}/payments`, { method: 'POST', body: { amountUSD: 5, amountReceivedUSD: 5, currency: 'USD' } }), 201);
-  const returned = ok(await request('/returns', { method: 'POST', body: { originalTransaction: receipt._id, items: [{ product: product._id, quantity: 2 }], reason: 'Full credit return' } }), 201);
-  assert.equal(returned.creditAdjustmentUSD, 15);
-  assert.equal(returned.refundUSD, 5);
-  assert.equal((await Credit.findById(receipt.credit)).balanceUSD, 0);
-  assert.equal((await request(`/credits/${receipt.credit}/payments`, { method: 'POST', body: { amountUSD: 1, amountReceivedUSD: 1 } })).status, 409);
+test('sales assign sequential per-shop receipt numbers and support delivery fees and outside items', async () => {
+  const first = ok(await request('/transactions', { method: 'POST', body: sale({ deliveryFeeUSD: 2, amountReceivedUSD: 12 }) }), 201);
+  const second = ok(await request('/transactions', { method: 'POST', body: sale({ deliveryFeeUSD: 2, amountReceivedUSD: 12 }) }), 201);
+  assert.equal(second.receiptNumber, first.receiptNumber + 1);
+  assert.equal(first.totalUSD, 12);
+  assert.ok(ok(await request(`/transactions/${String(first.receiptNumber).padStart(4, '0')}?store=${shop._id}`))._id === first._id);
+  const otherProduct = ok(await request('/products', { method: 'POST', body: { itemID: 'OTHER-1', productName: 'Other Item', category: 'Test', sellingPriceUSD: 5, quantityInStock: 10, store: otherShop._id } }), 201);
+  const otherSale = () => request('/transactions', { method: 'POST', body: sale({ store: otherShop._id, items: [{ product: otherProduct._id, quantity: 1 }] }) });
+  const otherShopA = ok(await otherSale(), 201);
+  const otherShopB = ok(await otherSale(), 201);
+  assert.equal(otherShopB.receiptNumber, otherShopA.receiptNumber + 1);
+  const external = ok(await request('/transactions', { method: 'POST', body: sale({ items: [{ external: true, name: 'Outside purchase', quantity: 2, priceUSD: 15, profitUSD: 6 }], amountReceivedUSD: 30 }) }), 201);
+  const line = external.productsSold[0];
+  assert.equal(line.external, true);
+  assert.equal(line.productName, 'Outside purchase');
+  assert.equal(external.profitUSD, 6);
+  assert.equal(external.totalUSD, 30);
+  assert.equal((await request('/transactions', { method: 'POST', body: sale({ items: [{ external: true, name: 'Bad', quantity: 1, priceUSD: 10, profitUSD: 20 }], amountReceivedUSD: 30 }) })).status, 400);
+});
+test('profit is tracked on sales and reduced by returns', async () => {
+  const stocked = ok(await request('/products', { method: 'POST', body: { itemID: 'PROFIT-1', productName: 'Profit Item', category: 'Test', sellingPriceUSD: 10, unitCost: 6, quantityInStock: 5, store: shop._id } }), 201);
+  const receipt = ok(await request('/transactions', { method: 'POST', body: sale({ items: [{ product: stocked._id, quantity: 2 }], deliveryFeeUSD: 1, amountReceivedUSD: 30 }) }), 201);
+  assert.equal(receipt.profitUSD, 8);
+  const returned = ok(await request('/returns', { method: 'POST', body: { originalTransaction: receipt._id, items: [{ product: stocked._id, quantity: 1 }], reason: 'Profit check' } }), 201);
+  assert.equal(returned.profitUSD, -4);
+  const summary = ok(await request(`/records/summary?store=${shop._id}`));
+  const saleRow = summary.transactions.find(row => row._id === 'sale');
+  const returnRow = summary.transactions.find(row => row._id === 'return');
+  assert.ok(saleRow.profitUSD > 0);
+  assert.ok(returnRow.profitUSD < 0);
 });
 test('invalid carts and insufficient tenders roll back stock and transactions', async () => {
   const before = (await Product.findById(product._id)).quantityInStock;

@@ -13,7 +13,7 @@ app.use((req, res, next) => {
   next();
 });
 app.get('/api/health', (req, res) => res.status(mongoose.connection.readyState === 1 ? 200 : 503).json({ status: mongoose.connection.readyState === 1 ? 'ok' : 'unavailable' }));
-for (const [path, routes] of Object.entries({ products: 'product', transactions: 'transaction', users: 'user', shops: 'shop', credits: 'credit', expenses: 'expense', returns: 'return', transfers: 'transfer', records: 'records', settings: 'settings' })) app.use(`/api/${path}`, require(`./routes/${routes}Routes`));
+for (const [path, routes] of Object.entries({ products: 'product', transactions: 'transaction', users: 'user', shops: 'shop', expenses: 'expense', returns: 'return', transfers: 'transfer', records: 'records', settings: 'settings' })) app.use(`/api/${path}`, require(`./routes/${routes}Routes`));
 app.use('/api/sync', require('./routes/syncRoutes'));
 app.use((req, res) => res.status(404).json({ error: 'API endpoint not found' }));
 app.use((error, req, res, next) => {

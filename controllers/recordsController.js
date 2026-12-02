@@ -4,7 +4,6 @@ const StockMovement = require('../models/StockMovement');
 const AuditLog = require('../models/AuditLog');
 const Product = require('../models/Product');
 const Expense = require('../models/Expense');
-const Credit = require('../models/Credit');
 const User = require('../models/User');
 const Shop = require('../models/Shop');
 const { scope } = require('../utils/operations');
@@ -52,12 +51,11 @@ const getSummary = async (req, res) => {
   const filter = scoped.store ? { store: typeof scoped.store === 'string' ? new mongoose.Types.ObjectId(scoped.store) : scoped.store } : {};
   const activity = { ...filter, ...dateRange(req.query) };
   const aggregate = (Model, group, match = filter) => Model.aggregate([{ $match: match }, { $group: { _id: null, ...group } }]);
-  const [inventory, transactions, expenses, credits] = await Promise.all([
+  const [inventory, transactions, expenses] = await Promise.all([
     aggregate(Product, { products: { $sum: 1 }, quantity: { $sum: '$quantityInStock' }, valueUSD: { $sum: { $multiply: ['$quantityInStock', '$sellingPriceUSD'] } }, costValueUSD: { $sum: { $multiply: ['$quantityInStock', { $ifNull: ['$unitCost', 0] }] } }, lowStock: { $sum: { $cond: [{ $lte: ['$quantityInStock', '$restockLevel'] }, 1, 0] } } }, { ...filter, active: true }),
-    Transaction.aggregate([{ $match: activity }, { $group: { _id: '$type', count: { $sum: 1 }, totalUSD: { $sum: '$totalUSD' } } }]),
-    aggregate(Expense, { totalUSD: { $sum: '$amountUSD' } }, activity),
-    aggregate(Credit, { outstandingUSD: { $sum: '$balanceUSD' } })
+    Transaction.aggregate([{ $match: activity }, { $group: { _id: '$type', count: { $sum: 1 }, totalUSD: { $sum: '$totalUSD' }, profitUSD: { $sum: { $ifNull: ['$profitUSD', 0] } } } }]),
+    aggregate(Expense, { totalUSD: { $sum: '$amountUSD' } }, activity)
   ]);
-  res.json({ inventory: inventory[0] || { products: 0, quantity: 0, valueUSD: 0, costValueUSD: 0, lowStock: 0 }, transactions, expenses: expenses[0] || {}, credits: credits[0] || {} });
+  res.json({ inventory: inventory[0] || { products: 0, quantity: 0, valueUSD: 0, costValueUSD: 0, lowStock: 0 }, transactions, expenses: expenses[0] || {} });
 };
 module.exports = { getMovements, getAudit, getSummary };

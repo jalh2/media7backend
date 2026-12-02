@@ -14,11 +14,10 @@ const Shop = require('../models/Shop');
 const User = require('../models/User');
 const Settings = require('../models/Settings');
 const Transaction = require('../models/Transaction');
-const Credit = require('../models/Credit');
 const Expense = require('../models/Expense');
 const Movement = require('../models/StockMovement');
 const Audit = require('../models/AuditLog');
-const controllers = Object.fromEntries(['product', 'transaction', 'credit', 'expense', 'shop', 'user', 'settings'].map(name => [name, require(`../controllers/${name}Controller`)]));
+const controllers = Object.fromEntries(['product', 'transaction', 'expense', 'shop', 'user', 'settings'].map(name => [name, require(`../controllers/${name}Controller`)]));
 const plain = value => JSON.parse(JSON.stringify(value));
 const canonical = value => Array.isArray(value) ? `[${value.map(canonical).join(',')}]` : value && typeof value === 'object' ? `{${Object.keys(value).sort().map(key => `${JSON.stringify(key)}:${canonical(value[key])}`).join(',')}}` : JSON.stringify(value ?? null);
 const allowed = (user, modules) => user.role === 'admin' || modules.some(module => user.accessibleModules.includes(module));
@@ -86,14 +85,14 @@ router.get('/capabilities', async (req, res) => {
 router.get('/data', async (req, res) => {
   const tables = {
     products: [Product, ['inventory', 'cashier', 'transfers', 'returns', 'records']],
-    transactions: [Transaction, ['cashier', 'credit', 'returns', 'records']],
-    credits: [Credit, ['credit', 'returns', 'records']], expenses: [Expense, ['expense', 'records']],
+    transactions: [Transaction, ['cashier', 'returns', 'records']],
+    expenses: [Expense, ['expense', 'records']],
     movements: [Movement, ['transfers', 'records']], audit: [Audit, []], users: [User, []]
   };
   const entry = tables[req.query.collection];
   if (!entry || !allowed(req.user, entry[1])) fail(403, 'Offline collection access denied');
   const filter = ['users', 'audit'].includes(req.query.collection) ? {} : scope(req, req.query.store, false);
-  if (req.query.collection === 'transactions' && !allowed(req.user, ['credit', 'returns', 'records'])) filter.actor = req.user._id;
+  if (req.query.collection === 'transactions' && !allowed(req.user, ['returns', 'records'])) filter.actor = req.user._id;
   if (req.query.collection === 'movements' && filter.store) {
     const store = filter.store; delete filter.store; filter.$or = [{ store }, { destinationStore: store }];
   }
@@ -119,7 +118,6 @@ const routes = [
   ['POST', /^\/transactions$/, 'transaction', 'createSale', ['cashier'], null],
   ['POST', /^\/returns$/, 'transaction', 'createReturn', ['returns'], null],
   ['POST', /^\/transfers$/, 'product', 'transferStock', ['transfers'], null],
-  ['POST', /^\/credits\/([a-f\d]{24})\/payments$/, 'credit', 'payCredit', ['credit'], null],
   ['POST', /^\/expenses$/, 'expense', 'createExpense', ['expense'], null],
   ['POST', /^\/shops$/, 'shop', 'createShop', [], Shop],
   ['PATCH', /^\/shops\/([a-f\d]{24})$/, 'shop', 'updateShop', [], Shop],
@@ -130,9 +128,8 @@ const routes = [
 ];
 const compareResult = (expected, actual, path) => {
   let fields = [];
-  if (path === '/transactions') fields = ['store', 'subtotalUSD', 'discountUSD', 'totalUSD', 'totalLRD', 'exchangeRate', 'currency', 'paymentMethod', 'amountReceivedUSD', 'amountReceivedLRD', 'change', 'changeCurrency'];
-  else if (path === '/returns') fields = ['store', 'totalUSD', 'totalLRD', 'exchangeRate', 'currency', 'refundUSD', 'creditAdjustmentUSD'];
-  else if (path.startsWith('/credits/')) fields = ['store', 'totalUSD', 'totalLRD', 'exchangeRate', 'currency', 'paymentMethod', 'amountReceivedUSD', 'amountReceivedLRD', 'change', 'changeCurrency'];
+  if (path === '/transactions') fields = ['store', 'subtotalUSD', 'discountUSD', 'deliveryFeeUSD', 'profitUSD', 'totalUSD', 'totalLRD', 'exchangeRate', 'currency', 'paymentMethod', 'amountReceivedUSD', 'amountReceivedLRD', 'change', 'changeCurrency'];
+  else if (path === '/returns') fields = ['store', 'totalUSD', 'totalLRD', 'exchangeRate', 'currency', 'refundUSD'];
   else if (path === '/expenses') fields = ['store', 'amountUSD', 'amountLRD', 'exchangeRate', 'originalCurrency'];
   else if (path === '/transfers') fields = ['store', 'product', 'quantity', 'destinationStore'];
   else if (path.endsWith('/stock')) fields = ['store', 'product', 'quantity'];
@@ -197,7 +194,7 @@ router.post('/operations', async (req, res) => {
       await controllers[route[2]][route[3]](forwarded, output);
       if (!document) fail(500, 'Offline operation produced no result');
       compareResult(input.expected, document, input.path);
-      const financialModel = ['/transactions', '/returns'].includes(input.path) || input.path.startsWith('/credits/') ? Transaction : input.path === '/expenses' ? Expense : input.path === '/transfers' || input.path.endsWith('/stock') ? Movement : null;
+      const financialModel = ['/transactions', '/returns'].includes(input.path) ? Transaction : input.path === '/expenses' ? Expense : input.path === '/transfers' || input.path.endsWith('/stock') ? Movement : null;
       if (financialModel) {
         const occurredAt = new Date(input.expected.createdAt);
         if (!Number.isFinite(occurredAt.getTime())) fail(400, 'Offline recording time is invalid');
