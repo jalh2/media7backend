@@ -5,4 +5,5 @@ router.use(protect);
 router.get('/', controller.getShops);
 router.post('/', admin, controller.createShop);
 router.patch('/:id', admin, controller.updateShop);
+router.delete('/:id', admin, controller.deleteShop);
 module.exports = router;

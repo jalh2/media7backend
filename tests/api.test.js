@@ -230,7 +230,7 @@ test('sales assign sequential per-shop receipt numbers and support delivery fees
 test('profit is tracked on sales and reduced by returns', async () => {
   const stocked = ok(await request('/products', { method: 'POST', body: { itemID: 'PROFIT-1', productName: 'Profit Item', category: 'Test', sellingPriceUSD: 10, unitCost: 6, quantityInStock: 5, store: shop._id } }), 201);
   const receipt = ok(await request('/transactions', { method: 'POST', body: sale({ items: [{ product: stocked._id, quantity: 2 }], deliveryFeeUSD: 1, amountReceivedUSD: 30 }) }), 201);
-  assert.equal(receipt.profitUSD, 8);
+  assert.equal(receipt.profitUSD, 9);
   const returned = ok(await request('/returns', { method: 'POST', body: { originalTransaction: receipt._id, items: [{ product: stocked._id, quantity: 1 }], reason: 'Profit check' } }), 201);
   assert.equal(returned.profitUSD, -4);
   const summary = ok(await request(`/records/summary?store=${shop._id}`));

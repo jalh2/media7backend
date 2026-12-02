@@ -1,4 +1,10 @@
 const Shop = require('../models/Shop');
+const Product = require('../models/Product');
+const StockMovement = require('../models/StockMovement');
+const Transaction = require('../models/Transaction');
+const Expense = require('../models/Expense');
+const InventoryImport = require('../models/InventoryImport');
+const User = require('../models/User');
 const { atomic, audit } = require('../utils/operations');
 const { text, fail, pick, id, list } = require('../utils/validation');
 const fields = body => {
@@ -28,4 +34,22 @@ const updateShop = async (req, res) => {
   res.json(shop);
 };
 const getShops = async (req, res) => res.json(await list(Shop, req.user.role === 'admin' ? {} : { _id: { $in: req.user.shops }, active: true }, req.query));
-module.exports = { createShop, updateShop, getShops };
+const deleteShop = async (req, res) => {
+  const shopId = id(req.params.id);
+  const result = await atomic(async session => {
+    const shop = await Shop.findById(shopId).session(session);
+    if (!shop) fail(404, 'Shop not found');
+    if (shop.active) fail(409, 'Archive the shop before deleting it');
+    await Product.deleteMany({ store: shopId }, { session });
+    await StockMovement.deleteMany({ $or: [{ store: shopId }, { destinationStore: shopId }] }, { session });
+    await Transaction.deleteMany({ store: shopId }, { session });
+    await Expense.deleteMany({ store: shopId }, { session });
+    await InventoryImport.deleteMany({ store: shopId }, { session });
+    await User.updateMany({ shops: shopId }, { $pull: { shops: shopId } }, { session });
+    await Shop.deleteOne({ _id: shopId }, { session });
+    await audit(req, session, 'shop.delete', 'Shop', shop, { name: shop.name });
+    return { deleted: true };
+  });
+  res.json(result);
+};
+module.exports = { createShop, updateShop, getShops, deleteShop };

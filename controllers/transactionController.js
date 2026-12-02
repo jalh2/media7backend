@@ -56,7 +56,7 @@ const createSale = async (req, res) => {
     });
     const customerName = req.body.customerName ? text(req.body.customerName, 'customerName') : undefined;
     const payment = tender(req.body, totalUSD, exchangeRate);
-    const profitUSD = money(productsSold.reduce((sum, item) => sum + money(item.netLineUSD - money(item.unitCostUSD * item.quantity)), 0));
+    const profitUSD = money(deliveryFeeUSD + productsSold.reduce((sum, item) => sum + money(item.netLineUSD - money(item.unitCostUSD * item.quantity)), 0));
     const calculated = { store, productsSold, subtotalUSD, discountUSD, deliveryFeeUSD, profitUSD, totalUSD, totalLRD: money(totalUSD * exchangeRate), exchangeRate, amountReceivedUSD: 0, amountReceivedLRD: 0, change: 0, changeCurrency: 'USD', ...payment };
     if (req.body.offlineReceipt !== undefined) verifyOfflineReceipt(req.body.offlineReceipt, calculated);
     const transaction = new Transaction({ ...key, type: 'sale', ...calculated, customerName, receiptNumber });

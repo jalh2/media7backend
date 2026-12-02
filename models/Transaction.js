@@ -44,7 +44,7 @@ const schema = new mongoose.Schema({
 }, { timestamps: true, optimisticConcurrency: true });
 schema.index({ actor: 1, idempotencyKey: 1 }, { unique: true });
 schema.index({ store: 1, type: 1, _id: -1 });
-schema.index({ store: 1, receiptNumber: 1 }, { unique: true, sparse: true });
+schema.index({ store: 1, receiptNumber: 1 }, { unique: true, partialFilterExpression: { receiptNumber: { $type: 'number' } } });
 schema.index({ offlineReference: 1 }, { unique: true, sparse: true });
 schema.index({ idempotencyKey: 1, store: 1 });
 module.exports = mongoose.model('Transaction', schema);
