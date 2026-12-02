@@ -60,31 +60,74 @@ const getSummary = async (req, res) => {
 };
 const recalculateProfit = async (req, res) => {
   const scoped = scope(req, req.body.store, false);
-  const filter = { type: { $in: ['sale', 'return'] }, ...(scoped.store ? { store: scoped.store } : {}) };
+  const base = scoped.store ? { store: scoped.store } : {};
   const result = await atomic(async session => {
     const costs = new Map();
-    const lineCost = async line => {
-      if (line.external || !line.product) return line.unitCostUSD || 0;
-      if (line.unitCostUSD) return line.unitCostUSD;
-      const key = String(line.product);
-      if (!costs.has(key)) costs.set(key, (await Product.findById(line.product).session(session).select('unitCost'))?.unitCost || 0);
+    const productCost = async product => {
+      const key = String(product);
+      if (!costs.has(key)) costs.set(key, (await Product.findById(product).session(session).select('unitCost'))?.unitCost || 0);
       return costs.get(key);
     };
+    const fixLineCost = async line => {
+      if (line.external || !line.product || line.unitCostUSD) return false;
+      const cost = await productCost(line.product);
+      if (!cost) return false;
+      line.unitCostUSD = cost;
+      return true;
+    };
+    const lineNet = line => line.netLineUSD ?? money((line.priceAtSaleUSD || 0) * line.quantity);
+    const margin = line => money(lineNet(line) - money((line.unitCostUSD || 0) * line.quantity));
     let scanned = 0;
     let updated = 0;
-    for await (const transaction of Transaction.find(filter).session(session).cursor()) {
+    for await (const transaction of Transaction.find({ ...base, type: 'sale' }).session(session).cursor()) {
       scanned += 1;
       let changed = false;
-      for (const line of transaction.productsSold) {
-        const cost = await lineCost(line);
-        if (!line.external && line.product && !line.unitCostUSD && cost) { line.unitCostUSD = cost; changed = true; }
-      }
-      const margin = line => money((line.netLineUSD ?? money((line.priceAtSaleUSD || 0) * line.quantity)) - money((line.unitCostUSD || 0) * line.quantity));
-      const profitUSD = transaction.type === 'sale'
-        ? money((transaction.deliveryFeeUSD || 0) + transaction.productsSold.reduce((sum, line) => sum + margin(line), 0))
-        : -money(transaction.totalUSD - transaction.productsSold.reduce((sum, line) => sum + money((line.unitCostUSD || 0) * line.quantity), 0));
+      for (const line of transaction.productsSold) if (await fixLineCost(line)) changed = true;
+      const profitUSD = money((transaction.deliveryFeeUSD || 0) + transaction.productsSold.reduce((sum, line) => sum + margin(line), 0));
       if (profitUSD !== transaction.profitUSD) { transaction.profitUSD = profitUSD; changed = true; }
       if (changed) { await transaction.save({ session }); updated += 1; }
+    }
+    const returnsByOriginal = new Map();
+    for await (const transaction of Transaction.find({ ...base, type: 'return' }).session(session).cursor()) {
+      scanned += 1;
+      let changed = false;
+      const original = transaction.originalTransaction ? await Transaction.findById(transaction.originalTransaction).session(session) : null;
+      if (original) {
+        let totalUSD = 0;
+        for (const line of transaction.productsSold) {
+          const source = original.productsSold.find(item => String(item.product) === String(line.product));
+          if (!source || !source.quantity) continue;
+          if (source.unitCostUSD && !line.unitCostUSD) { line.unitCostUSD = source.unitCostUSD; changed = true; }
+          const refund = money(lineNet(source) * line.quantity / source.quantity);
+          totalUSD = money(totalUSD + refund);
+          if (refund !== line.netLineUSD) { line.netLineUSD = refund; changed = true; }
+          const unit = refund / line.quantity;
+          if (unit !== line.netUnitUSD) { line.netUnitUSD = unit; changed = true; }
+        }
+        if (totalUSD !== transaction.totalUSD) { transaction.totalUSD = totalUSD; changed = true; }
+        if (totalUSD !== transaction.refundUSD) { transaction.refundUSD = totalUSD; changed = true; }
+        const totalLRD = money(totalUSD * transaction.exchangeRate);
+        if (totalLRD !== transaction.totalLRD) { transaction.totalLRD = totalLRD; changed = true; }
+        const key = String(original._id);
+        returnsByOriginal.set(key, [...(returnsByOriginal.get(key) || []), transaction]);
+      }
+      for (const line of transaction.productsSold) if (await fixLineCost(line)) changed = true;
+      const profitUSD = -money(transaction.totalUSD - transaction.productsSold.reduce((sum, line) => sum + money((line.unitCostUSD || 0) * line.quantity), 0));
+      if (profitUSD !== transaction.profitUSD) { transaction.profitUSD = profitUSD; changed = true; }
+      if (changed) { await transaction.save({ session }); updated += 1; }
+    }
+    for (const [originalId, returns] of returnsByOriginal) {
+      const original = await Transaction.findById(originalId).session(session);
+      if (!original) continue;
+      scanned += 1;
+      const returnedUSD = money(returns.reduce((sum, item) => sum + item.totalUSD, 0));
+      let changed = returnedUSD !== (original.returnedUSD || 0);
+      if (changed) original.returnedUSD = returnedUSD;
+      for (const line of original.productsSold) {
+        const quantity = returns.reduce((sum, item) => sum + (item.productsSold.find(line2 => String(line2.product) === String(line.product))?.quantity || 0), 0);
+        if (quantity !== (line.returnedQuantity || 0)) { line.returnedQuantity = quantity; changed = true; }
+      }
+      if (changed) { await original.save({ session }); updated += 1; }
     }
     await AuditLog.create([{ actor: req.user._id, action: 'records.recalculateProfit', entity: 'Transaction', entityId: 'profit-recalculation', store: scoped.store || undefined, details: { scanned, updated } }], { session });
     return { scanned, updated };

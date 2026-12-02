@@ -246,11 +246,17 @@ test('admin can recalculate profit on transactions recorded without line costs',
   ok(await request(`/products/${costless._id}`, { method: 'PATCH', body: { unitCost: 6 } }));
   const staleReturn = ok(await request('/returns', { method: 'POST', body: { originalTransaction: stale._id, items: [{ product: costless._id, quantity: 1 }], reason: 'Recalc check' } }), 201);
   assert.equal(staleReturn.profitUSD, -10);
+  await Transaction.updateOne({ _id: stale._id }, { $set: { returnedUSD: 0, 'productsSold.0.returnedQuantity': 0 } });
+  await Transaction.updateOne({ _id: staleReturn._id }, { $set: { totalUSD: 99, refundUSD: 99 } });
   const result = ok(await request('/records/recalculate-profit', { method: 'POST', body: { store: shop._id } }));
   assert.ok(result.updated >= 2);
   const fixedSale = ok(await request(`/transactions/${stale._id}`));
   assert.equal(fixedSale.profitUSD, 8);
+  assert.equal(fixedSale.returnedUSD, 10);
+  assert.equal(fixedSale.productsSold[0].returnedQuantity, 1);
   const fixedReturn = ok(await request(`/transactions/${staleReturn._id}`));
+  assert.equal(fixedReturn.totalUSD, 10);
+  assert.equal(fixedReturn.refundUSD, 10);
   assert.equal(fixedReturn.profitUSD, -4);
   assert.equal((await request('/records/recalculate-profit', { method: 'POST', token: cashierToken, body: { store: shop._id } })).status, 403);
 });
