@@ -38,7 +38,9 @@ const getAudit = async (req, res) => {
       if (!resolver) return [];
       const [Model, label] = resolver;
       if (!Model) return ids.map(entityId => [entityId, label()]);
-      return (await Model.find({ _id: { $in: ids } }).lean()).map(doc => [String(doc._id), label(doc)]);
+      const objectIds = ids.filter(id => mongoose.isValidObjectId(id));
+      if (!objectIds.length) return [];
+      return (await Model.find({ _id: { $in: objectIds } }).lean()).map(doc => [String(doc._id), label(doc)]);
     }),
   ]);
   const actorNames = new Map(actors.map(user => [String(user._id), user.username]));

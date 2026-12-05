@@ -24,7 +24,7 @@ const fields = req => {
 };
 const getProducts = async (req, res) => {
   const filter = { ...scope(req, req.query.store), active: true };
-  if (req.query.search) filter.nameKey = { $regex: `^${escapeRegex(text(req.query.search, 'search').toLowerCase())}` };
+  if (req.query.search) filter.nameKey = { $regex: escapeRegex(text(req.query.search, 'search').toLowerCase()) };
   if (req.query.barcode) filter.barcode = text(req.query.barcode, 'barcode');
   if (req.query.category) filter.category = text(req.query.category, 'category');
   if (req.query.lowStock === 'true') filter.$expr = { $lte: ['$quantityInStock', '$restockLevel'] };

@@ -17,4 +17,10 @@ const access = (...modules) => (req, res, next) => {
   if (req.user.role !== 'admin' && !modules.some(module => req.user.accessibleModules.includes(module))) fail(403, 'Module access denied');
   next();
 };
-module.exports = { protect, admin, access };
+const recordsAccess = tab => (req, res, next) => {
+  const granted = req.user.accessibleModules;
+  const permitted = granted.includes(`records:${tab}`) || (tab !== 'audit' && granted.includes('records'));
+  if (req.user.role !== 'admin' && !permitted) fail(403, 'Module access denied');
+  next();
+};
+module.exports = { protect, admin, access, recordsAccess };

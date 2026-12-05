@@ -84,15 +84,15 @@ router.get('/capabilities', async (req, res) => {
 });
 router.get('/data', async (req, res) => {
   const tables = {
-    products: [Product, ['inventory', 'cashier', 'transfers', 'returns', 'records']],
-    transactions: [Transaction, ['cashier', 'returns', 'records']],
-    expenses: [Expense, ['expense', 'records']],
-    movements: [Movement, ['transfers', 'records']], audit: [Audit, []], users: [User, []]
+    products: [Product, ['inventory', 'cashier', 'transfers', 'returns', 'records', 'records:summary']],
+    transactions: [Transaction, ['cashier', 'returns', 'records', 'records:transactions', 'records:summary']],
+    expenses: [Expense, ['expense', 'records', 'records:summary']],
+    movements: [Movement, ['transfers', 'records', 'records:movements']], audit: [Audit, ['records:audit']], users: [User, []]
   };
   const entry = tables[req.query.collection];
   if (!entry || !allowed(req.user, entry[1])) fail(403, 'Offline collection access denied');
   const filter = ['users', 'audit'].includes(req.query.collection) ? {} : scope(req, req.query.store, false);
-  if (req.query.collection === 'transactions' && !allowed(req.user, ['returns', 'records'])) filter.actor = req.user._id;
+  if (req.query.collection === 'transactions' && !allowed(req.user, ['returns', 'records', 'records:transactions', 'records:summary'])) filter.actor = req.user._id;
   if (req.query.collection === 'movements' && filter.store) {
     const store = filter.store; delete filter.store; filter.$or = [{ store }, { destinationStore: store }];
   }

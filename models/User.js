@@ -2,7 +2,7 @@ const mongoose = require('mongoose');
 const crypto = require('node:crypto');
 const { promisify } = require('node:util');
 const scrypt = promisify(crypto.scrypt);
-const modules = ['inventory', 'cashier', 'expense', 'returns', 'records', 'transfers'];
+const modules = ['inventory', 'cashier', 'expense', 'returns', 'records', 'transfers', 'records:summary', 'records:transactions', 'records:movements', 'records:audit'];
 const schema = new mongoose.Schema({
   username: { type: String, required: true, unique: true, lowercase: true, trim: true, maxlength: 80 },
   password: { type: String, required: true, select: false },
