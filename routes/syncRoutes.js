@@ -84,15 +84,15 @@ router.get('/capabilities', async (req, res) => {
 });
 router.get('/data', async (req, res) => {
   const tables = {
-    products: [Product, ['inventory', 'cashier', 'transfers', 'returns', 'records', 'records:summary']],
-    transactions: [Transaction, ['cashier', 'returns', 'records', 'records:transactions', 'records:summary']],
-    expenses: [Expense, ['expense', 'records', 'records:summary']],
+    products: [Product, ['inventory', 'cashier', 'transfers', 'returns']],
+    transactions: [Transaction, ['cashier', 'returns', 'records', 'records:transactions']],
+    expenses: [Expense, ['expense']],
     movements: [Movement, ['transfers', 'records', 'records:movements']], audit: [Audit, ['records:audit']], users: [User, []]
   };
   const entry = tables[req.query.collection];
   if (!entry || !allowed(req.user, entry[1])) fail(403, 'Offline collection access denied');
   const filter = ['users', 'audit'].includes(req.query.collection) ? {} : scope(req, req.query.store, false);
-  if (req.query.collection === 'transactions' && !allowed(req.user, ['returns', 'records', 'records:transactions', 'records:summary'])) filter.actor = req.user._id;
+  if (req.query.collection === 'transactions' && !allowed(req.user, ['returns', 'records', 'records:transactions'])) filter.actor = req.user._id;
   if (req.query.collection === 'movements' && filter.store) {
     const store = filter.store; delete filter.store; filter.$or = [{ store }, { destinationStore: store }];
   }
@@ -181,7 +181,7 @@ router.post('/operations', async (req, res) => {
         const targetId = route[5] === Settings ? 'company' : id(match[1]);
         const current = await route[5].findById(targetId).select(route[5] === Product ? '+image' : route[5] === Settings ? '+logo' : '').session(session);
         if (!current && route[5] !== Settings) fail(404, 'Offline update target no longer exists');
-        const allowedFields = { product: ['itemID', 'productName', 'category', 'sellingPriceUSD', 'unitCost', 'sellingPriceLRD', 'unitCostLRD', 'restockLevel', 'barcode', 'active', 'image'], shop: ['name', 'type', 'allowDiscounts', 'dualCurrency', 'active'], user: ['username', 'shops', 'accessibleModules', 'active'], settings: ['companyName', 'displayCurrency', 'usdToLRD', 'logo'] }[route[2]];
+        const allowedFields = { product: ['itemID', 'productName', 'category', 'sellingPriceUSD', 'unitCost', 'sellingPriceLRD', 'unitCostLRD', 'restockLevel', 'barcode', 'active', 'image'], shop: ['name', 'type', 'allowDiscounts', 'dualCurrency', 'active'], user: ['username', 'shops', 'accessibleModules', 'recordMetrics', 'active'], settings: ['companyName', 'displayCurrency', 'usdToLRD', 'logo'] }[route[2]];
         const fields = allowedFields.filter(field => body[field] !== undefined);
         if (body.password !== undefined) fields.push('updatedAt');
         const currentData = current ? plain(current) : route[5] === Settings ? { companyName: 'Media 7 Plus Liberia', displayCurrency: 'USD', usdToLRD: null, categories: [], logo: null } : {};

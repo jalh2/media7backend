@@ -52,6 +52,8 @@ const getSummary = async (req, res) => {
   const scoped = scope(req, req.query.store, false);
   const filter = scoped.store ? { store: typeof scoped.store === 'string' ? new mongoose.Types.ObjectId(scoped.store) : scoped.store } : {};
   const activity = { ...filter, ...dateRange(req.query) };
+  const { metricKeys, metricAccess } = require('../utils/recordMetrics');
+  if (!metricKeys.some(key => metricAccess(req.user, key))) return res.json({ metrics: {} });
   const aggregate = (Model, group, match = filter) => Model.aggregate([{ $match: match }, { $group: { _id: null, ...group } }]);
   const settings = await require('../models/Settings').findById('company').lean();
   const exchangeRate = settings?.usdToLRD || null;
@@ -65,7 +67,7 @@ const getSummary = async (req, res) => {
   if (!exchangeRate && stock.missingPriceLRD) stock.valueLRD = null;
   if (!exchangeRate && stock.missingCostLRD) stock.costValueLRD = null;
   delete stock.missingPriceLRD; delete stock.missingCostLRD;
-  res.json({ inventory: stock, transactions, expenses: expenses[0] || {} });
+  res.json(require('../utils/recordMetrics').selectSummary(req.user, { inventory: stock, transactions, expenses: expenses[0] || {} }));
 };
 const recalculateProfit = async (req, res) => {
   const scoped = scope(req, req.body.store, false);

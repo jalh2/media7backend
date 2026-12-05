@@ -29,11 +29,16 @@ const loginUser = async (req, res) => {
   res.json({ token, user });
 };
 const userFields = async body => {
-  const data = pick(body, ['username', 'password', 'shops', 'accessibleModules', 'active']);
+  const data = pick(body, ['username', 'password', 'shops', 'accessibleModules', 'recordMetrics', 'active']);
   if (data.username !== undefined) data.username = text(data.username, 'username', 80).toLowerCase();
   if (data.password !== undefined) data.password = text(data.password, 'password', 128);
   if (data.active !== undefined && typeof data.active !== 'boolean') fail(400, 'active must be boolean');
   if (data.accessibleModules !== undefined && (!Array.isArray(data.accessibleModules) || data.accessibleModules.some(module => !User.modules.includes(module)))) fail(400, 'Invalid accessibleModules');
+  if (data.recordMetrics !== undefined) {
+    const { metricKeys } = require('../utils/recordMetrics');
+    if (!Array.isArray(data.recordMetrics) || data.recordMetrics.length > metricKeys.length || data.recordMetrics.some(key => !metricKeys.includes(key))) fail(400, 'Invalid recordMetrics');
+    data.recordMetrics = [...new Set(data.recordMetrics)];
+  }
   if (data.shops !== undefined) {
     if (!Array.isArray(data.shops) || data.shops.length > 100) fail(400, 'Invalid shops');
     data.shops = [...new Set(data.shops.map(shop => id(shop, 'shop')))];
@@ -47,7 +52,7 @@ const createUser = async (req, res) => {
   const user = await atomic(async session => {
     const user = new User({ ...data, role: 'cashier' });
     await user.save({ session });
-    await audit(req, session, 'user.create', 'User', user, { shops: user.shops, accessibleModules: user.accessibleModules });
+    await audit(req, session, 'user.create', 'User', user, { shops: user.shops, accessibleModules: user.accessibleModules, recordMetrics: user.recordMetrics });
     return user;
   });
   res.status(201).json(user);

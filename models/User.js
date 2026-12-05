@@ -10,6 +10,7 @@ const schema = new mongoose.Schema({
   role: { type: String, enum: ['admin', 'cashier'], default: 'cashier' },
   shops: [{ type: mongoose.Schema.Types.ObjectId, ref: 'Shop' }],
   accessibleModules: { type: [{ type: String, enum: modules }], default: ['cashier'] },
+  recordMetrics: { type: [{ type: String, enum: require('../utils/recordMetrics').metricKeys }], default: [] },
   active: { type: Boolean, default: true },
   tokenVersion: { type: Number, default: 0, select: false }
 }, { timestamps: true });
