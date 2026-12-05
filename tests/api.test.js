@@ -25,7 +25,7 @@ before(async () => {
   await new Promise(resolve => server.once('listening', resolve));
   base = `http://127.0.0.1:${server.address().port}`;
   adminToken = ok(await request('/users/login', { method: 'POST', token: null, body: { username: 'admin', password: 'a-secure-test-password' } })).token;
-  shop = ok(await request('/shops', { method: 'POST', body: { name: 'Shop 1' } }), 201);
+  shop = ok(await request('/shops', { method: 'POST', body: { name: 'Shop 1', dualCurrency: true } }), 201);
   otherShop = ok(await request('/shops', { method: 'POST', body: { name: 'Shop 2' } }), 201);
   warehouse = ok(await request('/shops', { method: 'POST', body: { name: 'Warehouse', type: 'warehouse' } }), 201);
   ok(await request('/settings', { method: 'PATCH', body: { usdToLRD: 200 } }));

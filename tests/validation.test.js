@@ -4,6 +4,28 @@ const { number, id, page, escapeRegex } = require('../utils/validation');
 const { tender, cart } = require('../utils/payments');
 const { scope } = require('../utils/operations');
 const { image } = require('../middleware/upload');
+test('shops default to USD-only and persist an explicit dual-currency choice', async () => {
+  const Shop = require('../models/Shop');
+  const legacy = new Shop({ name: 'Legacy', nameKey: 'legacy' });
+  assert.equal(legacy.dualCurrency, false);
+  await legacy.validate();
+  const dual = new Shop({ name: 'Dual', nameKey: 'dual', dualCurrency: true });
+  await dual.validate();
+  assert.equal(dual.toObject().dualCurrency, true);
+});
+test('independent LRD product prices and costs are optional and bounded', async () => {
+  const Product = require('../models/Product');
+  const product = new Product({ productName: 'Paper', nameKey: 'paper', sellingPriceUSD: 10, unitCost: 4, store: '000000000000000000000001' });
+  await product.validate();
+  assert.equal(product.sellingPriceLRD, undefined);
+  product.sellingPriceLRD = 2000;
+  product.unitCostLRD = 900;
+  await product.validate();
+  assert.equal(product.toObject().sellingPriceLRD, 2000);
+  assert.equal(product.unitCost, 4);
+  product.unitCostLRD = -1;
+  await assert.rejects(product.validate());
+});
 test('numeric and identifier validation rejects malformed input', () => {
   for (const value of [NaN, Infinity, -1, '', ' ', 'abc', true, [], {}, null]) assert.throws(() => number(value, 'value'));
   assert.equal(number('1', 'value'), 1);

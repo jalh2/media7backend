@@ -133,11 +133,14 @@ const compareResult = (expected, actual, path) => {
   else if (path === '/expenses') fields = ['store', 'amountUSD', 'amountLRD', 'exchangeRate', 'originalCurrency'];
   else if (path === '/transfers') fields = ['store', 'product', 'quantity', 'destinationStore'];
   else if (path.endsWith('/stock')) fields = ['store', 'product', 'quantity'];
+  const modern = expected.currencyVersion !== undefined;
+  if (modern && ['/transactions', '/returns'].includes(path)) fields.push('currencyVersion', 'dualCurrency', 'pricingCurrency', 'profitUSD', 'profitLRD');
+  if (modern && path === '/transactions') fields.push('subtotalLRD', 'discountLRD', 'deliveryFeeLRD', 'changeUSD', 'changeLRD');
   for (const field of fields) {
     if (expected[field] === undefined || canonical(expected[field]) !== canonical(actual[field])) fail(409, `Offline conflict: ${field} changed; administrator review required`);
   }
   if (['/transactions', '/returns'].includes(path)) {
-    const lines = value => value?.map(item => Object.fromEntries(['product', 'productName', 'itemID', 'quantity', 'priceAtSaleUSD', 'netUnitUSD', 'netLineUSD'].map(key => [key, item[key]])));
+    const lines = value => value?.map(item => Object.fromEntries(['product', 'productName', 'itemID', 'quantity', 'priceAtSaleUSD', 'netUnitUSD', 'netLineUSD', ...(modern ? ['unitCostUSD', 'priceAtSaleLRD', 'unitCostLRD', 'netUnitLRD', 'netLineLRD', 'costLineUSD', 'costLineLRD'] : [])].map(key => [key, item[key]])));
     if (canonical(lines(expected.productsSold)) !== canonical(lines(actual.productsSold))) fail(409, 'Offline conflict: sale/return lines changed');
   }
 };
@@ -178,7 +181,7 @@ router.post('/operations', async (req, res) => {
         const targetId = route[5] === Settings ? 'company' : id(match[1]);
         const current = await route[5].findById(targetId).select(route[5] === Product ? '+image' : route[5] === Settings ? '+logo' : '').session(session);
         if (!current && route[5] !== Settings) fail(404, 'Offline update target no longer exists');
-        const allowedFields = { product: ['itemID', 'productName', 'category', 'sellingPriceUSD', 'unitCost', 'restockLevel', 'barcode', 'active', 'image'], shop: ['name', 'type', 'allowDiscounts', 'active'], user: ['username', 'shops', 'accessibleModules', 'active'], settings: ['companyName', 'displayCurrency', 'usdToLRD', 'logo'] }[route[2]];
+        const allowedFields = { product: ['itemID', 'productName', 'category', 'sellingPriceUSD', 'unitCost', 'sellingPriceLRD', 'unitCostLRD', 'restockLevel', 'barcode', 'active', 'image'], shop: ['name', 'type', 'allowDiscounts', 'dualCurrency', 'active'], user: ['username', 'shops', 'accessibleModules', 'active'], settings: ['companyName', 'displayCurrency', 'usdToLRD', 'logo'] }[route[2]];
         const fields = allowedFields.filter(field => body[field] !== undefined);
         if (body.password !== undefined) fields.push('updatedAt');
         const currentData = current ? plain(current) : route[5] === Settings ? { companyName: 'Media 7 Plus Liberia', displayCurrency: 'USD', usdToLRD: null, categories: [], logo: null } : {};

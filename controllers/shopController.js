@@ -8,9 +8,9 @@ const User = require('../models/User');
 const { atomic, audit } = require('../utils/operations');
 const { text, fail, pick, id, list } = require('../utils/validation');
 const fields = body => {
-  const data = pick(body, ['name', 'type', 'allowDiscounts', 'active']);
+  const data = pick(body, ['name', 'type', 'allowDiscounts', 'dualCurrency', 'active']);
   if (data.name !== undefined) { data.name = text(data.name, 'name'); data.nameKey = data.name.toLowerCase(); }
-  for (const field of ['allowDiscounts', 'active']) if (data[field] !== undefined && typeof data[field] !== 'boolean') fail(400, `${field} must be boolean`);
+  for (const field of ['allowDiscounts', 'dualCurrency', 'active']) if (data[field] !== undefined && typeof data[field] !== 'boolean') fail(400, `${field} must be boolean`);
   return data;
 };
 const createShop = async (req, res) => {

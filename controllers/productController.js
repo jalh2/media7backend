@@ -1,12 +1,11 @@
 const Product = require('../models/Product');
 const StockMovement = require('../models/StockMovement');
-const Settings = require('../models/Settings');
 const { atomic, audit, scope, activeShop, once } = require('../utils/operations');
 const { text, optionalText, number, id, fail, pick, list, escapeRegex, money } = require('../utils/validation');
 const { image } = require('../middleware/upload');
 
 const fields = req => {
-  const data = pick(req.body, ['itemID', 'productName', 'category', 'sellingPriceUSD', 'unitCost', 'restockLevel', 'barcode', 'active']);
+  const data = pick(req.body, ['itemID', 'productName', 'category', 'sellingPriceUSD', 'unitCost', 'sellingPriceLRD', 'unitCostLRD', 'restockLevel', 'barcode', 'active']);
   if (data.productName !== undefined) data.productName = text(data.productName, 'productName');
   if (data.itemID !== undefined) {
     data.itemID = optionalText(data.itemID, 'itemID');
@@ -14,8 +13,9 @@ const fields = req => {
   }
   if (data.category !== undefined) data.category = optionalText(data.category, 'category');
   if (data.barcode !== undefined) data.barcode = optionalText(data.barcode, 'barcode') || undefined;
-  for (const field of ['sellingPriceUSD', 'unitCost', 'restockLevel']) if (data[field] !== undefined) data[field] = number(data[field], field, 0, field === 'restockLevel');
-  for (const field of ['sellingPriceUSD', 'unitCost']) if (data[field] !== undefined) data[field] = money(data[field]);
+  for (const field of ['sellingPriceLRD', 'unitCostLRD']) if (data[field] === '' || data[field] === null) data[field] = undefined;
+  for (const field of ['sellingPriceUSD', 'unitCost', 'sellingPriceLRD', 'unitCostLRD', 'restockLevel']) if (data[field] !== undefined) data[field] = number(data[field], field, 0, field === 'restockLevel');
+  for (const field of ['sellingPriceUSD', 'unitCost', 'sellingPriceLRD', 'unitCostLRD']) if (data[field] !== undefined) data[field] = money(data[field]);
   if (data.active !== undefined && typeof data.active !== 'boolean') fail(400, 'active must be boolean');
   if (data.productName) data.nameKey = data.productName.toLowerCase();
   const value = image(req.file, req.body.image);
@@ -29,12 +29,9 @@ const getProducts = async (req, res) => {
   if (req.query.category) filter.category = text(req.query.category, 'category');
   if (req.query.lowStock === 'true') filter.$expr = { $lte: ['$quantityInStock', '$restockLevel'] };
   const result = await list(Product, filter, req.query);
-  const [settings, pictured] = await Promise.all([
-    Settings.findById('company'),
-    Product.find({ _id: { $in: result.items.map(product => product._id) }, image: { $exists: true, $nin: [null, ''] } }).select('_id').lean(),
-  ]);
+  const pictured = await Product.find({ _id: { $in: result.items.map(product => product._id) }, image: { $exists: true, $nin: [null, ''] } }).select('_id').lean();
   const hasImage = new Set(pictured.map(product => String(product._id)));
-  result.items = result.items.map(product => ({ ...product, hasImage: hasImage.has(String(product._id)), totalUSD: money(product.quantityInStock * product.sellingPriceUSD), sellingPriceLRD: settings?.usdToLRD ? money(product.sellingPriceUSD * settings.usdToLRD) : null }));
+  result.items = result.items.map(product => ({ ...product, hasImage: hasImage.has(String(product._id)), totalUSD: money(product.quantityInStock * product.sellingPriceUSD), sellingPriceLRD: product.sellingPriceLRD ?? null }));
   res.json(result);
 };
 const findProduct = async req => {
@@ -67,7 +64,7 @@ const updateProduct = async (req, res) => {
     if (!product) fail(404, 'Product not found');
     scope(req, String(product.store));
     await activeShop(product.store, session);
-    const before = pick(product, ['productName', 'category', 'sellingPriceUSD', 'unitCost', 'restockLevel', 'barcode', 'active']);
+    const before = pick(product, ['productName', 'category', 'sellingPriceUSD', 'unitCost', 'sellingPriceLRD', 'unitCostLRD', 'restockLevel', 'barcode', 'active']);
     Object.assign(product, data);
     await product.save({ session });
     await audit(req, session, 'product.update', 'Product', product, { before, after: pick(product, Object.keys(before)), imageChanged: data.image !== undefined });
@@ -107,7 +104,7 @@ const transferStock = async (req, res) => {
     if (source.quantityInStock < quantity) fail(409, 'Insufficient stock');
     let destination = await Product.findOne({ store: destinationStore, itemID: source.itemID }).session(session);
     if (destination && (!destination.active || destination.barcode !== source.barcode)) fail(409, 'Destination inventory does not match this product');
-    if (!destination) destination = new Product({ ...pick(source, ['itemID', 'productName', 'nameKey', 'category', 'sellingPriceUSD', 'unitCost', 'restockLevel', 'barcode', 'image']), store: destinationStore });
+    if (!destination) destination = new Product({ ...pick(source, ['itemID', 'productName', 'nameKey', 'category', 'sellingPriceUSD', 'unitCost', 'sellingPriceLRD', 'unitCostLRD', 'restockLevel', 'barcode', 'image']), store: destinationStore });
     const before = source.quantityInStock;
     const destinationBefore = destination.quantityInStock;
     source.quantityInStock -= quantity;

@@ -24,7 +24,7 @@ test('imports replay without duplicate stock; maintenance reset preserves admins
     await User.create({ username: 'second', password: 'password', role: 'admin' });
     await User.create({ username: 'cashier', password: 'password' });
     const shop = await Shop.create({ name: 'Shop', nameKey: 'shop' });
-    const req = { user: admin, originalUrl: '/api/products/import', get: () => 'import-key', body: { store: String(shop._id), items: [{ productName: 'Light', quantityInStock: 5, unitCost: 207.7 }] } };
+    const req = { user: admin, originalUrl: '/api/products/import', get: () => 'import-key', body: { store: String(shop._id), items: [{ productName: 'Light', quantityInStock: 5, unitCost: 207.7, category: 'Lighting' }] } };
     const res = { status() { return this; }, json(value) { this.result = value; } };
     await commit(req, res);
     await commit(req, res);
@@ -39,6 +39,17 @@ test('imports replay without duplicate stock; maintenance reset preserves admins
     assert.equal(updated.unitCost, 207.7);
     assert.equal(await Product.countDocuments(), 2);
     assert.equal((await Product.findOne({ nameKey: 'fan' })).quantityInStock, 2);
+    assert.equal(updated.category, 'Lighting');
+    const movementsBeforeCategories = await StockMovement.countDocuments();
+    const categories = { ...req, get: () => 'category-key', body: { store: String(shop._id), items: [{ productName: 'Light', category: 'Electrical', quantityInStock: 999 }, { productName: 'Fan' }], fields: ['category'] } };
+    await commit(categories, res);
+    await commit(categories, res);
+    assert.equal((await Product.findOne({ nameKey: 'light' })).category, 'Electrical');
+    assert.equal((await Product.findOne({ nameKey: 'light' })).quantityInStock, 9);
+    assert.equal((await Product.findOne({ nameKey: 'fan' })).category || '', '');
+    assert.equal(await StockMovement.countDocuments(), movementsBeforeCategories);
+    categories.body.items[0].category = 'Changed';
+    await assert.rejects(commit(categories, res), /different request/);
     req.body.items[0].quantityInStock = 6;
     await assert.rejects(commit(req, res), /different request/);
     await assert.rejects(resetDatabase('admin', 'password', 'wrong'), /Confirmation/);

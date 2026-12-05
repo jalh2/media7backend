@@ -3,8 +3,8 @@ const Product = require('../models/Product');
 const StockMovement = require('../models/StockMovement');
 const InventoryImport = require('../models/InventoryImport');
 const { scope, activeShop, once, audit } = require('../utils/operations');
-const { fail, text, number, money } = require('../utils/validation');
-const UPDATABLE = ['quantityInStock', 'unitCost', 'sellingPriceUSD'];
+const { fail, text, optionalText, number, money } = require('../utils/validation');
+const UPDATABLE = ['quantityInStock', 'unitCost', 'sellingPriceUSD', 'category'];
 const HEADER_COLUMNS = { MODELS: 'productName', QTY: 'quantityInStock', 'U PRICE': 'unitCost', 'SELLING PRICE': 'sellingPriceUSD' };
 const parseRows = rows => {
   const header = rows[0]?.map(value => String(value ?? '').toUpperCase().replace(/[^A-Z0-9 ]/g, '').replace(/\s+/g, ' ').trim()) || [];
@@ -69,6 +69,7 @@ const item = (entry, index) => {
   if (entry?.quantityInStock !== undefined) parsed.quantityInStock = number(entry.quantityInStock, `quantityInStock at row ${index + 1}`, 0, true);
   if (entry?.unitCost !== undefined) parsed.unitCost = money(number(entry.unitCost, `unitCost at row ${index + 1}`));
   if (entry?.sellingPriceUSD !== undefined) parsed.sellingPriceUSD = money(number(entry.sellingPriceUSD, `sellingPriceUSD at row ${index + 1}`));
+  if (entry?.category !== undefined) parsed.category = optionalText(entry.category, `category at row ${index + 1}`);
   return parsed;
 };
 const commit = async (req, res) => {
@@ -84,7 +85,7 @@ const commit = async (req, res) => {
     for (const entry of items) {
       const product = await Product.findOne({ store, nameKey: entry.productName.toLowerCase() }).session(session);
       if (!product) {
-        const createdProduct = new Product({ productName: entry.productName, nameKey: entry.productName.toLowerCase(), quantityInStock: entry.quantityInStock ?? 0, unitCost: entry.unitCost ?? 0, sellingPriceUSD: entry.sellingPriceUSD ?? 0, store });
+        const createdProduct = new Product({ productName: entry.productName, nameKey: entry.productName.toLowerCase(), quantityInStock: entry.quantityInStock ?? 0, unitCost: entry.unitCost ?? 0, sellingPriceUSD: entry.sellingPriceUSD ?? 0, category: entry.category ?? '', store });
         await createdProduct.save({ session });
         await StockMovement.create([{ type: 'opening', product: createdProduct._id, store, quantity: createdProduct.quantityInStock, before: 0, after: createdProduct.quantityInStock, actor: req.user._id, reason: 'Excel inventory import' }], { session });
         created++;

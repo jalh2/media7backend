@@ -10,7 +10,8 @@ const createExpense = async (req, res) => {
   if (!['USD', 'LRD'].includes(originalCurrency)) fail(400, 'Invalid currency');
   const description = optionalText(req.body.description, 'description');
   const expense = await once(Expense, req, async (session, key) => {
-    await activeShop(store, session);
+    const shop = await activeShop(store, session);
+    if (!shop.dualCurrency && originalCurrency !== 'USD') fail(400, 'This store records expenses in USD only');
     const exchangeRate = await rate(session);
     const amountUSD = money(originalCurrency === 'USD' ? amount : amount / exchangeRate);
     const amountLRD = money(originalCurrency === 'LRD' ? amount : amount * exchangeRate);

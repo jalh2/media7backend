@@ -7,6 +7,8 @@ const schema = new mongoose.Schema({
   category: { type: String, default: '', trim: true },
   sellingPriceUSD: { type: Number, required: true, min: 0, max: 1e9 },
   unitCost: { type: Number, default: 0, min: 0, max: 1e9 },
+  sellingPriceLRD: { type: Number, min: 0, max: 1e9 },
+  unitCostLRD: { type: Number, min: 0, max: 1e9 },
   quantityInStock: { type: Number, default: 0, min: 0, max: 1e9, validate: Number.isSafeInteger },
   restockLevel: { type: Number, default: 0, min: 0, max: 1e9, validate: Number.isSafeInteger },
   store: { type: mongoose.Schema.Types.ObjectId, ref: 'Shop', required: true },

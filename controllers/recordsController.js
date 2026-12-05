@@ -53,12 +53,19 @@ const getSummary = async (req, res) => {
   const filter = scoped.store ? { store: typeof scoped.store === 'string' ? new mongoose.Types.ObjectId(scoped.store) : scoped.store } : {};
   const activity = { ...filter, ...dateRange(req.query) };
   const aggregate = (Model, group, match = filter) => Model.aggregate([{ $match: match }, { $group: { _id: null, ...group } }]);
+  const settings = await require('../models/Settings').findById('company').lean();
+  const exchangeRate = settings?.usdToLRD || null;
+  const lrdValue = (lrd, usd) => ({ $ifNull: [lrd, { $round: [{ $multiply: [usd, exchangeRate] }, 2] }] });
   const [inventory, transactions, expenses] = await Promise.all([
-    aggregate(Product, { products: { $sum: 1 }, quantity: { $sum: '$quantityInStock' }, valueUSD: { $sum: { $multiply: ['$quantityInStock', '$sellingPriceUSD'] } }, costValueUSD: { $sum: { $multiply: ['$quantityInStock', { $ifNull: ['$unitCost', 0] }] } }, lowStock: { $sum: { $cond: [{ $lte: ['$quantityInStock', '$restockLevel'] }, 1, 0] } } }, { ...filter, active: true }),
-    Transaction.aggregate([{ $match: activity }, { $group: { _id: '$type', count: { $sum: 1 }, totalUSD: { $sum: '$totalUSD' }, profitUSD: { $sum: { $ifNull: ['$profitUSD', 0] } } } }]),
-    aggregate(Expense, { totalUSD: { $sum: '$amountUSD' } }, activity)
+    aggregate(Product, { products: { $sum: 1 }, quantity: { $sum: '$quantityInStock' }, valueUSD: { $sum: { $multiply: ['$quantityInStock', '$sellingPriceUSD'] } }, costValueUSD: { $sum: { $multiply: ['$quantityInStock', { $ifNull: ['$unitCost', 0] }] } }, valueLRD: { $sum: { $multiply: ['$quantityInStock', lrdValue('$sellingPriceLRD', '$sellingPriceUSD')] } }, costValueLRD: { $sum: { $multiply: ['$quantityInStock', lrdValue('$unitCostLRD', { $ifNull: ['$unitCost', 0] })] } }, missingPriceLRD: { $sum: { $cond: [{ $eq: [{ $ifNull: ['$sellingPriceLRD', null] }, null] }, 1, 0] } }, missingCostLRD: { $sum: { $cond: [{ $eq: [{ $ifNull: ['$unitCostLRD', null] }, null] }, 1, 0] } }, lowStock: { $sum: { $cond: [{ $lte: ['$quantityInStock', '$restockLevel'] }, 1, 0] } } }, { ...filter, active: true }),
+    Transaction.aggregate([{ $match: activity }, { $group: { _id: '$type', count: { $sum: 1 }, totalUSD: { $sum: '$totalUSD' }, totalLRD: { $sum: '$totalLRD' }, profitUSD: { $sum: { $ifNull: ['$profitUSD', 0] } }, profitLRD: { $sum: { $ifNull: ['$profitLRD', { $round: [{ $multiply: [{ $ifNull: ['$profitUSD', 0] }, '$exchangeRate'] }, 2] }] } } } }]),
+    aggregate(Expense, { totalUSD: { $sum: '$amountUSD' }, totalLRD: { $sum: '$amountLRD' } }, activity)
   ]);
-  res.json({ inventory: inventory[0] || { products: 0, quantity: 0, valueUSD: 0, costValueUSD: 0, lowStock: 0 }, transactions, expenses: expenses[0] || {} });
+  const stock = inventory[0] || { products: 0, quantity: 0, valueUSD: 0, costValueUSD: 0, valueLRD: 0, costValueLRD: 0, lowStock: 0 };
+  if (!exchangeRate && stock.missingPriceLRD) stock.valueLRD = null;
+  if (!exchangeRate && stock.missingCostLRD) stock.costValueLRD = null;
+  delete stock.missingPriceLRD; delete stock.missingCostLRD;
+  res.json({ inventory: stock, transactions, expenses: expenses[0] || {} });
 };
 const recalculateProfit = async (req, res) => {
   const scoped = scope(req, req.body.store, false);
@@ -71,14 +78,14 @@ const recalculateProfit = async (req, res) => {
       return costs.get(key);
     };
     const fixLineCost = async line => {
-      if (line.external || !line.product || line.unitCostUSD) return false;
+      if (line.external || !line.product || line.unitCostUSD || line.unitCostLRD !== undefined) return false;
       const cost = await productCost(line.product);
       if (!cost) return false;
       line.unitCostUSD = cost;
       return true;
     };
     const lineNet = line => line.netLineUSD ?? money((line.priceAtSaleUSD || 0) * line.quantity);
-    const margin = line => money(lineNet(line) - money((line.unitCostUSD || 0) * line.quantity));
+    const margin = line => money(lineNet(line) - (line.costLineUSD ?? money((line.unitCostUSD || 0) * line.quantity)));
     let scanned = 0;
     let updated = 0;
     for await (const transaction of Transaction.find({ ...base, type: 'sale' }).session(session).cursor()) {
@@ -94,7 +101,7 @@ const recalculateProfit = async (req, res) => {
       scanned += 1;
       let changed = false;
       const original = transaction.originalTransaction ? await Transaction.findById(transaction.originalTransaction).session(session) : null;
-      if (original) {
+      if (original && !transaction.currencyVersion) {
         let totalUSD = 0;
         for (const line of transaction.productsSold) {
           const source = original.productsSold.find(item => String(item.product) === String(line.product));
@@ -110,11 +117,13 @@ const recalculateProfit = async (req, res) => {
         if (totalUSD !== transaction.refundUSD) { transaction.refundUSD = totalUSD; changed = true; }
         const totalLRD = money(totalUSD * transaction.exchangeRate);
         if (totalLRD !== transaction.totalLRD) { transaction.totalLRD = totalLRD; changed = true; }
+      }
+      if (original) {
         const key = String(original._id);
         returnsByOriginal.set(key, [...(returnsByOriginal.get(key) || []), transaction]);
       }
       for (const line of transaction.productsSold) if (await fixLineCost(line)) changed = true;
-      const profitUSD = -money(transaction.totalUSD - transaction.productsSold.reduce((sum, line) => sum + money((line.unitCostUSD || 0) * line.quantity), 0));
+      const profitUSD = -money(transaction.totalUSD - transaction.productsSold.reduce((sum, line) => sum + (line.costLineUSD ?? money((line.unitCostUSD || 0) * line.quantity)), 0));
       if (profitUSD !== transaction.profitUSD) { transaction.profitUSD = profitUSD; changed = true; }
       if (changed) { await transaction.save({ session }); updated += 1; }
     }

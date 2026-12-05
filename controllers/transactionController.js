@@ -3,8 +3,9 @@ const Shop = require('../models/Shop');
 const Transaction = require('../models/Transaction');
 const StockMovement = require('../models/StockMovement');
 const { scope, activeShop, rate, once, audit } = require('../utils/operations');
-const { fail, number, text, optionalText, id, money, list } = require('../utils/validation');
-const { tender, cart, verifyOfflineReceipt } = require('../utils/payments');
+const { fail, text, optionalText, id, money, list } = require('../utils/validation');
+const { cart, verifyOfflineReceipt } = require('../utils/payments');
+const { calculateSale, refundLine } = require('../utils/saleMath');
 
 const nextReceiptNumber = async (store, session) => {
   const shop = await Shop.findOneAndUpdate({ _id: store, active: true }, { $inc: { receiptSeq: 1 } }, { new: true, session });
@@ -28,36 +29,17 @@ const createSale = async (req, res) => {
       const product = await Product.findOne({ _id: item.product, store, active: true }).session(session);
       if (!product) fail(404, 'Product not found in this shop');
       if (product.quantityInStock < item.quantity) fail(409, `Insufficient stock for ${product.productName}`);
-      productsSold.push({ product: product._id, productName: product.productName, itemID: product.itemID, quantity: item.quantity, priceAtSaleUSD: product.sellingPriceUSD, unitCostUSD: product.unitCost || 0 });
+      productsSold.push({ product: product._id, productName: product.productName, itemID: product.itemID, quantity: item.quantity, priceAtSaleUSD: product.sellingPriceUSD, priceAtSaleLRD: product.sellingPriceLRD, unitCostUSD: product.unitCost || 0, unitCostLRD: product.unitCostLRD });
     }
-    const subtotalUSD = number(money(productsSold.reduce((sum, item) => sum + money(item.priceAtSaleUSD * item.quantity), 0)), 'subtotalUSD');
-    let discountUSD = number(req.body.discountUSD ?? 0, 'discountUSD');
-    if (req.body.discountPercent !== undefined) {
-      if (discountUSD) fail(400, 'Use only one discount type');
-      const percent = number(req.body.discountPercent, 'discountPercent');
-      if (percent > 100) fail(400, 'Discount cannot exceed 100%');
-      discountUSD = money(subtotalUSD * percent / 100);
-    }
-    discountUSD = money(discountUSD);
-    if (discountUSD && !shop.allowDiscounts) fail(403, 'Discounts are disabled for this shop');
-    if (discountUSD > subtotalUSD) fail(400, 'Discount exceeds subtotal');
-    const deliveryFeeUSD = money(number(req.body.deliveryFeeUSD ?? 0, 'deliveryFeeUSD'));
-    const goodsTotalUSD = money(subtotalUSD - discountUSD);
-    const totalUSD = money(goodsTotalUSD + deliveryFeeUSD);
-    if (req.body.offlineReceipt !== undefined && (req.body.offlineReceipt?.exchangeRate !== exchangeRate || req.body.offlineReceipt?.totalUSD !== totalUSD)) fail(409, 'Offline receipt conflict: prices or exchange rate changed; review required');
-    let allocated = 0;
-    let cumulativeGross = 0;
-    productsSold.forEach(item => {
-      cumulativeGross = money(cumulativeGross + money(item.priceAtSaleUSD * item.quantity));
-      const cumulativeNet = subtotalUSD ? money(cumulativeGross / subtotalUSD * goodsTotalUSD) : 0;
-      item.netLineUSD = money(cumulativeNet - allocated);
-      item.netUnitUSD = item.netLineUSD / item.quantity;
-      allocated = cumulativeNet;
-    });
     const customerName = req.body.customerName ? text(req.body.customerName, 'customerName') : undefined;
-    const payment = tender(req.body, totalUSD, exchangeRate);
-    const profitUSD = money(deliveryFeeUSD + productsSold.reduce((sum, item) => sum + money(item.netLineUSD - money(item.unitCostUSD * item.quantity)), 0));
-    const calculated = { store, productsSold, subtotalUSD, discountUSD, deliveryFeeUSD, profitUSD, totalUSD, totalLRD: money(totalUSD * exchangeRate), exchangeRate, amountReceivedUSD: 0, amountReceivedLRD: 0, change: 0, changeCurrency: 'USD', ...payment };
+    if (req.body.offlineReceipt?.dualCurrency !== undefined && req.body.offlineReceipt.dualCurrency !== Boolean(shop.dualCurrency)) fail(409, 'Offline receipt conflict: store currency mode changed; review required');
+    let calculated;
+    try { calculated = { store, ...calculateSale(shop, productsSold, req.body, exchangeRate, true, Boolean(req.body.offlineReceipt && req.body.offlineReceipt.currencyVersion === undefined)) }; }
+    catch (error) {
+      if (req.body.offlineReceipt && [400, 403].includes(error.status)) fail(409, `Offline receipt conflict: ${error.message}; review required`);
+      throw error;
+    }
+    const { totalUSD, discountUSD, deliveryFeeUSD } = calculated;
     if (req.body.offlineReceipt !== undefined) verifyOfflineReceipt(req.body.offlineReceipt, calculated);
     const transaction = new Transaction({ ...key, type: 'sale', ...calculated, customerName, receiptNumber });
     await transaction.save({ session });
@@ -86,19 +68,25 @@ const createReturn = async (req, res) => {
     const receiptNumber = await nextReceiptNumber(original.store, session);
     const productsSold = [];
     let totalUSD = 0;
+    let totalLRD = 0;
     let costUSD = 0;
+    let costLRD = 0;
     for (const item of items) {
-      const line = original.productsSold.find(line => String(line.product) === item.product);
+      const line = original.productsSold.find(line => line.product && String(line.product) === item.product && !line.external);
       if (!line || line.returnedQuantity + item.quantity > line.quantity) fail(409, 'Return exceeds remaining sold quantity');
-      const refund = money(money(line.netLineUSD * (line.returnedQuantity + item.quantity) / line.quantity) - money(line.netLineUSD * line.returnedQuantity / line.quantity));
-      totalUSD = money(totalUSD + refund);
-      costUSD = money(costUSD + money((line.unitCostUSD || 0) * item.quantity));
+      const refund = refundLine(line, item.quantity, original.exchangeRate);
+      totalUSD = money(totalUSD + refund.netLineUSD);
+      totalLRD = money(totalLRD + refund.netLineLRD);
+      costUSD = money(costUSD + refund.costLineUSD);
+      costLRD = money(costLRD + refund.costLineLRD);
       line.returnedQuantity += item.quantity;
-      productsSold.push({ product: line.product, itemID: line.itemID, productName: line.productName, quantity: item.quantity, priceAtSaleUSD: line.priceAtSaleUSD, unitCostUSD: line.unitCostUSD || 0, netUnitUSD: refund / item.quantity, netLineUSD: refund });
+      productsSold.push(refund);
     }
     const currency = req.body.currency || 'USD';
     if (!['USD', 'LRD'].includes(currency)) fail(400, 'Refund currency must be USD or LRD');
-    const transaction = new Transaction({ ...key, type: 'return', store: original.store, originalTransaction: original._id, productsSold, totalUSD, totalLRD: money(totalUSD * original.exchangeRate), exchangeRate: original.exchangeRate, currency, returnReason: reason, refundUSD: totalUSD, profitUSD: -money(totalUSD - costUSD), receiptNumber });
+    const dualCurrency = original.dualCurrency ?? (original.currency !== 'USD' || original.changeCurrency === 'LRD');
+    if (!dualCurrency && currency !== 'USD') fail(400, 'The original sale was USD only');
+    const transaction = new Transaction({ ...key, type: 'return', store: original.store, originalTransaction: original._id, productsSold, currencyVersion: 1, dualCurrency, pricingCurrency: original.pricingCurrency || 'USD', totalUSD, totalLRD, exchangeRate: original.exchangeRate, currency, returnReason: reason, refundUSD: totalUSD, profitUSD: -money(totalUSD - costUSD), profitLRD: -money(totalLRD - costLRD), receiptNumber });
     await transaction.save({ session });
     original.returnedUSD = money(original.returnedUSD + totalUSD);
     await original.save({ session });
