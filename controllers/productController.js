@@ -1,6 +1,7 @@
 const Product = require('../models/Product');
 const StockMovement = require('../models/StockMovement');
 const { atomic, audit, scope, activeShop, once } = require('../utils/operations');
+const offlineSession = require('../utils/offlineSession');
 const { text, optionalText, number, id, fail, pick, list, escapeRegex, money } = require('../utils/validation');
 const { image } = require('../middleware/upload');
 
@@ -92,29 +93,64 @@ const changeStock = async (req, res) => {
   res.status(201).json(result);
 };
 const transferStock = async (req, res) => {
-  const quantity = number(req.body.quantity, 'quantity', 1, true);
+  const isBatch = Array.isArray(req.body.items);
   const destinationStore = id(req.body.destinationStore, 'destinationStore');
   const reason = optionalText(req.body.reason, 'reason');
-  const result = await once(StockMovement, req, async (session, key) => {
-    const source = await Product.findById(id(req.body.product, 'product')).select('+image').session(session);
-    if (!source?.active) fail(404, 'Active product not found');
-    scope(req, String(source.store));
-    if (String(source.store) === destinationStore) fail(400, 'Source and destination must differ');
-    for (const shop of [String(source.store), destinationStore].sort()) await activeShop(shop, session);
-    if (source.quantityInStock < quantity) fail(409, 'Insufficient stock');
-    let destination = await Product.findOne({ store: destinationStore, itemID: source.itemID }).session(session);
-    if (destination && (!destination.active || destination.barcode !== source.barcode)) fail(409, 'Destination inventory does not match this product');
-    if (!destination) destination = new Product({ ...pick(source, ['itemID', 'productName', 'nameKey', 'category', 'sellingPriceUSD', 'unitCost', 'sellingPriceLRD', 'unitCostLRD', 'restockLevel', 'barcode', 'image']), store: destinationStore });
-    const before = source.quantityInStock;
-    const destinationBefore = destination.quantityInStock;
-    source.quantityInStock -= quantity;
-    destination.quantityInStock += quantity;
-    await source.save({ session });
-    await destination.save({ session });
-    const [movement] = await StockMovement.create([{ ...key, type: 'transfer', product: source._id, store: source.store, destinationStore, destinationProduct: destination._id, quantity, before, after: source.quantityInStock, reason }], { session });
-    await audit(req, session, 'stock.transfer', 'StockMovement', movement, { destinationStore, destinationBefore, destinationAfter: destination.quantityInStock });
-    return movement;
+  const requested = isBatch
+    ? (() => {
+        if (!req.body.items.length || req.body.items.length > 100) fail(400, 'items must contain 1 to 100 products');
+        const seen = new Set();
+        return req.body.items.map(item => {
+          if (!item || typeof item !== 'object') fail(400, 'Invalid transfer item');
+          const product = id(item.product, 'product');
+          if (seen.has(product)) fail(400, 'Duplicate transfer product');
+          seen.add(product);
+          return { product, quantity: number(item.quantity, 'quantity', 1, true) };
+        });
+      })()
+    : [{ product: id(req.body.product, 'product'), quantity: number(req.body.quantity, 'quantity', 1, true) }];
+  const first = await once(StockMovement, req, async (session, key) => {
+    const entries = [];
+    let sourceStore = null;
+    for (const item of requested) {
+      const source = await Product.findById(item.product).select('+image').session(session);
+      if (!source?.active) fail(404, 'Active product not found');
+      const store = String(source.store);
+      if (sourceStore === null) {
+        scope(req, store);
+        if (store === destinationStore) fail(400, 'Source and destination must differ');
+        sourceStore = store;
+      } else if (store !== sourceStore) {
+        fail(400, 'All transferred products must belong to the same source shop');
+      }
+      entries.push({ source, quantity: item.quantity });
+    }
+    for (const shop of [sourceStore, destinationStore].sort()) await activeShop(shop, session);
+    const movements = [];
+    for (let index = 0; index < entries.length; index++) {
+      const { source, quantity } = entries[index];
+      if (source.quantityInStock < quantity) fail(409, `Insufficient stock for ${source.productName}`);
+      let destination = await Product.findOne({ store: destinationStore, itemID: source.itemID }).session(session);
+      if (destination && (!destination.active || destination.barcode !== source.barcode)) fail(409, `Destination inventory does not match ${source.productName}`);
+      if (!destination) destination = new Product({ ...pick(source, ['itemID', 'productName', 'nameKey', 'category', 'sellingPriceUSD', 'unitCost', 'sellingPriceLRD', 'unitCostLRD', 'restockLevel', 'barcode', 'image']), store: destinationStore });
+      const before = source.quantityInStock;
+      const destinationBefore = destination.quantityInStock;
+      source.quantityInStock -= quantity;
+      destination.quantityInStock += quantity;
+      await source.save({ session });
+      await destination.save({ session });
+      const movementKey = index === 0 ? { ...key, ...(isBatch ? { batchKey: key.idempotencyKey } : {}) } : { actor: key.actor, batchKey: key.idempotencyKey };
+      const [movement] = await StockMovement.create([{ ...movementKey, type: 'transfer', product: source._id, store: source.store, destinationStore, destinationProduct: destination._id, quantity, before, after: source.quantityInStock, reason }], { session });
+      await audit(req, session, 'stock.transfer', 'StockMovement', movement, { destinationStore, destinationBefore, destinationAfter: destination.quantityInStock, ...(isBatch ? { batchCount: entries.length } : {}) });
+      movements.push(movement);
+    }
+    return movements[0];
   });
-  res.status(201).json(result);
+  if (!isBatch) return res.status(201).json(first);
+  const query = StockMovement.find({ actor: req.user._id, batchKey: first.idempotencyKey }).sort({ _id: 1 });
+  const activeSession = offlineSession.getStore();
+  if (activeSession) query.session(activeSession);
+  const items = await query;
+  res.status(201).json({ _id: first._id, store: first.store, destinationStore: first.destinationStore, reason: first.reason, createdAt: first.createdAt, items });
 };
 module.exports = { getProducts, getProductById, getImage, createProduct, updateProduct, changeStock, transferStock };

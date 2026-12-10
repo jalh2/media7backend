@@ -131,7 +131,7 @@ const compareResult = (expected, actual, path) => {
   if (path === '/transactions') fields = ['store', 'subtotalUSD', 'discountUSD', 'deliveryFeeUSD', 'profitUSD', 'totalUSD', 'totalLRD', 'exchangeRate', 'currency', 'paymentMethod', 'amountReceivedUSD', 'amountReceivedLRD', 'change', 'changeCurrency'];
   else if (path === '/returns') fields = ['store', 'totalUSD', 'totalLRD', 'exchangeRate', 'currency', 'refundUSD'];
   else if (path === '/expenses') fields = ['store', 'amountUSD', 'amountLRD', 'exchangeRate', 'originalCurrency'];
-  else if (path === '/transfers') fields = ['store', 'product', 'quantity', 'destinationStore'];
+  else if (path === '/transfers') fields = Array.isArray(expected.items) ? ['store', 'destinationStore'] : ['store', 'product', 'quantity', 'destinationStore'];
   else if (path.endsWith('/stock')) fields = ['store', 'product', 'quantity'];
   const modern = expected.currencyVersion !== undefined;
   if (modern && ['/transactions', '/returns'].includes(path)) fields.push('currencyVersion', 'dualCurrency', 'pricingCurrency', 'profitUSD', 'profitLRD');
@@ -142,6 +142,10 @@ const compareResult = (expected, actual, path) => {
   if (['/transactions', '/returns'].includes(path)) {
     const lines = value => value?.map(item => Object.fromEntries(['product', 'productName', 'itemID', 'quantity', 'priceAtSaleUSD', 'netUnitUSD', 'netLineUSD', ...(modern ? ['unitCostUSD', 'priceAtSaleLRD', 'unitCostLRD', 'netUnitLRD', 'netLineLRD', 'costLineUSD', 'costLineLRD'] : [])].map(key => [key, item[key]])));
     if (canonical(lines(expected.productsSold)) !== canonical(lines(actual.productsSold))) fail(409, 'Offline conflict: sale/return lines changed');
+  }
+  if (path === '/transfers' && Array.isArray(expected.items)) {
+    const lines = value => value?.map(item => Object.fromEntries(['store', 'product', 'quantity', 'destinationStore'].map(key => [key, item[key]])));
+    if (canonical(lines(expected.items)) !== canonical(lines(actual.items))) fail(409, 'Offline conflict: transfer items changed');
   }
 };
 router.post('/operations', async (req, res) => {
@@ -207,7 +211,12 @@ router.post('/operations', async (req, res) => {
           recorded.offlineReference = input.expected._id;
           document.offlineReference = input.expected._id;
         }
-        await financialModel.updateOne({ _id: document._id }, { $set: recorded }, { session });
+        if (financialModel === Movement && input.path === '/transfers' && Array.isArray(document.items)) {
+          await Movement.updateMany({ _id: { $in: document.items.map(item => item._id) } }, { $set: recorded }, { session });
+          document.items = document.items.map(item => ({ ...item, offlineCreatedAt: occurredAt.toISOString() }));
+        } else {
+          await financialModel.updateOne({ _id: document._id }, { $set: recorded }, { session });
+        }
         if (financialModel === Transaction) await Movement.updateMany({ transaction: document._id }, { $set: { offlineCreatedAt: occurredAt } }, { session });
         document.offlineCreatedAt = occurredAt.toISOString();
       }

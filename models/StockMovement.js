@@ -13,9 +13,11 @@ const schema = new mongoose.Schema({
   transaction: { type: mongoose.Schema.Types.ObjectId, ref: 'Transaction' },
   reason: { type: String, default: '' },
   idempotencyKey: String,
+  batchKey: String,
   requestHash: String
 }, { timestamps: true });
 schema.index({ store: 1, _id: -1 });
 schema.index({ destinationStore: 1, _id: -1 });
+schema.index({ actor: 1, batchKey: 1 });
 schema.index({ actor: 1, idempotencyKey: 1 }, { unique: true, partialFilterExpression: { idempotencyKey: { $type: 'string' } } });
 module.exports = mongoose.model('StockMovement', schema);
